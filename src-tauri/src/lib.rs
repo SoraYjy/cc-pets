@@ -145,6 +145,7 @@ pub fn run() {
             chat::chat_send,
             chat::chat_stop,
             chat::chat_restart,
+            chat::chat_last_error,
             debug_log::append_debug,
             opener::open_external,
             settings::get_settings,

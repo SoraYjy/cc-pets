@@ -11,8 +11,9 @@
 //! 二者相互独立：只配目录则仅监控走变体、聊天仍原生；未配置即原生。
 //!
 //! 纯逻辑（[`build_command`]，自 chat.rs 迁入）不触碰进程与 IO，全部单测；
-//! 探测/解析函数的 IO 面收窄到临时目录 fixture 上测；PATH 相关测试经
-//! [`tests::with_path`] 串行化，进程级全局变量无并行竞态。
+//! 探测/解析函数的 IO 面收窄到临时目录 fixture 上测；env 相关测试经
+//! [`tests::with_path`] / [`tests::with_home_and_path`] 串行化，进程级全局
+//! 变量无并行竞态。
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -43,8 +44,9 @@ fn expand_tilde(home: &Path, p: &str) -> PathBuf {
 /// spawn 方共用。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChatCli {
-    /// 可执行程序（原生 "claude"；变体 = 配置的启动器首个空白分隔段，
-    /// 经 PATH 探测）。
+    /// 可执行程序（原生 = "claude" 探到即绝对路径、探不到维持裸名；变体 =
+    /// 配置的启动器首个空白分隔段经 [`find_program_in`] 探测出的**绝对路
+    /// 径**，探不到原地报 Err——GUI 短 PATH 下裸名 execvp 搜不到）。
     pub program: String,
     /// 启动器前缀参数（配置串中除程序名外的空格分隔段；原生为空）。
     pub prefix_args: Vec<String>,
@@ -54,29 +56,73 @@ pub struct ChatCli {
     pub workdir: PathBuf,
 }
 
-/// PATH 探测：逐目录检查 `<dir>/<program>` 是否为普通文件。只 `is_file()`
-/// 不校验执行位（macOS 惯例）；PATH 缺失视为找不到。
-fn find_in_path(program: &str) -> bool {
-    let Some(path) = std::env::var_os("PATH") else {
-        return false;
-    };
-    std::env::split_paths(&path).any(|dir| dir.join(program).is_file())
+/// 程序探测主体：给定候选目录，返回可直接 spawn 的绝对路径。含 `/` 的
+/// 程序（绝对路径、./x）直查本身、原样返回（GUI 下天然无 PATH 依赖）；
+/// 否则逐目录查 `<dir>/<program>` 是否普通文件，命中返回**绝对路径**——
+/// 子进程 execvp 仍按父进程 PATH 搜裸名，只探不换路会在 GUI 下探到了也
+/// 起不来。逐目录只 `is_file()` 不校验执行位（macOS 惯例）。目录列表与
+/// env 解耦（生产经 [`candidate_dirs`] 注入；单测注入受控目录，把「探不
+/// 到」钉成机器无关的确定性用例）。
+fn find_program_in(dirs: &[PathBuf], program: &str) -> Option<PathBuf> {
+    if program.contains('/') {
+        let p = Path::new(program);
+        return p.is_file().then_some(p.to_path_buf());
+    }
+    dirs.iter()
+        .map(|dir| dir.join(program))
+        .find(|p| p.is_file())
+}
+
+/// 生产候选目录：PATH 各目录在前（保持 shell 口径），其后用户级兜底
+/// `~/.local/bin`、`~/.claude/local`（旧版 Claude Code 官方安装位）、
+/// `/opt/homebrew/bin`、`/usr/local/bin`——GUI（launchd/Finder 双击）拉
+/// 起的 app 只拿到系统默认 PATH（/usr/bin:/bin:/usr/sbin:/sbin），不含
+/// 用户级 bin，相对程序名必须靠兜底目录才探得到。PATH 缺失视为空（兜底
+/// 目录仍生效）。
+fn candidate_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = PathBuf::from(home);
+        dirs.push(home.join(".local/bin"));
+        dirs.push(home.join(".claude/local"));
+    }
+    dirs.push(PathBuf::from("/opt/homebrew/bin"));
+    dirs.push(PathBuf::from("/usr/local/bin"));
+    dirs
 }
 
 /// 解析聊天 CLI 形态。配置了 `claudeChatLauncher` → 变体形态：程序名取配
-/// 置串首个空白分隔段（PATH 上找不到原地报 Err——不静默回退裸 `claude`，
-/// 变体经自有托管/鉴权体系启动，回退只会把失败藏得更深；调用方落日志后失败
-/// 返回），其余空白分隔段为前缀参数，workdir=`~/.cc-pets`；未配置 → 原生
-/// 形态 "claude"、无前缀、workdir=$HOME（与历史行为逐项一致：原生分支不
-/// 做 PATH 探测，保持「spawn 时才报找不到」的现状）。纯判定不做目录 IO
-/// （workdir 创建归 spawn_internal，resolve 保持可测的纯函数语义）。
+/// 置串首个空白分隔段（经 [`find_program_in`] 探测——PATH + 用户级兜底
+/// 目录，GUI 短 PATH 下也能探到；都探不到原地报 Err，不静默回退裸
+/// `claude`，变体经自有托管/鉴权体系启动，回退只会把失败藏得更深；调用
+/// 方落日志后失败返回。探到的**绝对路径**直写 program），其余空白分隔段
+/// 为前缀参数，workdir=`~/.cc-pets`；未配置 → 原生形态 "claude"、无前缀、
+/// workdir=$HOME：同样探到即用绝对路径（GUI 短 PATH 下与变体同一堵墙）；
+/// 探不到维持裸名，保持「spawn 时才报找不到」的历史语义（机器上没装
+/// claude 不归 resolve 报）。纯判定不做目录 IO（workdir 创建归
+/// spawn_internal，resolve 保持可测的纯函数语义）。
 pub fn resolve_chat_cli(
     home: &Path,
     launcher: Option<&str>,
 ) -> Result<ChatCli, String> {
+    resolve_chat_cli_in(&candidate_dirs(), home, launcher)
+}
+
+/// 注入候选目录的解析主体（生产走 [`candidate_dirs`]；单测注入空/受控目
+/// 录，让「探不到」不依赖真机装没装 claude）。
+fn resolve_chat_cli_in(
+    dirs: &[PathBuf],
+    home: &Path,
+    launcher: Option<&str>,
+) -> Result<ChatCli, String> {
     let Some(launcher) = launcher else {
+        let program = find_program_in(dirs, "claude")
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "claude".to_string());
         return Ok(ChatCli {
-            program: "claude".to_string(),
+            program,
             prefix_args: Vec::new(),
             workdir: home.to_path_buf(),
         });
@@ -85,14 +131,15 @@ pub fn resolve_chat_cli(
     let Some(program) = parts.next() else {
         return Err("claude chat launcher is empty".to_string());
     };
-    if !find_in_path(program) {
-        return Err(format!(
-            "variant chat cli '{program}' not found in PATH \
-             (configured launcher must be installed; check PATH/install)"
-        ));
-    }
+    let program_path = find_program_in(dirs, program).ok_or_else(|| {
+        format!(
+            "variant chat cli '{program}' not found (searched PATH, \
+             ~/.local/bin, ~/.claude/local, /opt/homebrew/bin, \
+             /usr/local/bin; check install or configure an absolute path)"
+        )
+    })?;
     Ok(ChatCli {
-        program: program.to_string(),
+        program: program_path.to_string_lossy().into_owned(),
         prefix_args: parts.map(|s| s.to_string()).collect(),
         workdir: home.join(".cc-pets"),
     })
@@ -209,6 +256,39 @@ mod tests {
         f()
     }
 
+    /// HOME + PATH 双写串行区：兜底目录测试要指认 home（真 HOME 不可预
+    /// 置，真 ~/.local/bin 内容因机器而异）。与 [`with_path`] 同抢
+    /// PATH_LOCK（凡动 env 的测试共用一把锁，不会并行交错），guard 还原
+    /// 顺序：先 PATH 后 HOME 再放锁。
+    fn with_home_and_path<R>(home: &Path, path: &OsStr, f: impl FnOnce() -> R) -> R {
+        let _lock = PATH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = HomePathGuard(std::env::var_os("HOME"), std::env::var_os("PATH"));
+        // SAFETY：全 crate 唯一 env 写点，且在 PATH_LOCK 串行区内执行；
+        // 还原交 HomePathGuard::drop。
+        unsafe {
+            std::env::set_var("HOME", home);
+            std::env::set_var("PATH", path);
+        }
+        f()
+    }
+
+    /// HOME + PATH 还原 drop guard（drop 逆声明序：先 PATH 后 HOME，
+    /// panic 路径也还原）。
+    struct HomePathGuard(Option<OsString>, Option<OsString>);
+
+    impl Drop for HomePathGuard {
+        fn drop(&mut self) {
+            match self.1.take() {
+                Some(p) => unsafe { std::env::set_var("PATH", p) },
+                None => unsafe { std::env::remove_var("PATH") },
+            }
+            match self.0.take() {
+                Some(h) => unsafe { std::env::set_var("HOME", h) },
+                None => unsafe { std::env::remove_var("HOME") },
+            }
+        }
+    }
+
     /// PATH 未设（remove_var）的串行区：与 [`with_path`] 同锁同还原，
     /// 覆盖 `var_os("PATH") == None` 分支的测试。
     fn with_path_unset<R>(f: impl FnOnce() -> R) -> R {
@@ -246,10 +326,10 @@ mod tests {
         assert_eq!(claude_data_dir(home.path(), None), home.path().join(".claude"));
     }
 
-    // ---- PATH 探测 ----
+    // ---- 程序探测 ----
 
     #[test]
-    fn test_find_in_path_matches_file_not_dir() {
+    fn test_find_program_matches_file_not_dir() {
         let d1 = tempdir().unwrap();
         let d2 = tempdir().unwrap();
         let d3 = tempdir().unwrap();
@@ -257,24 +337,47 @@ mod tests {
         std::fs::write(d3.path().join("mycc-launcher"), b"#!/bin/sh\n").unwrap();
         let joined = std::env::join_paths([d1.path(), d2.path(), d3.path()]).unwrap();
         with_path(&joined, || {
-            assert!(find_in_path("mycc-launcher"), "file entry in PATH must match");
-            assert!(!find_in_path("nope"), "missing entry must not match");
+            assert_eq!(
+                find_program_in(&candidate_dirs(), "mycc-launcher"),
+                Some(d3.path().join("mycc-launcher")),
+                "file entry in PATH must match, absolute path returned"
+            );
+            assert_eq!(find_program_in(&candidate_dirs(), "nope"), None, "missing entry must not match");
         });
     }
 
     #[test]
-    fn test_find_in_path_absent() {
+    fn test_find_program_absent() {
         let empty = tempdir().unwrap();
         with_path(empty.path().as_os_str(), || {
-            assert!(!find_in_path("mycc-launcher"));
+            assert_eq!(find_program_in(&candidate_dirs(), "mycc-launcher"), None);
         });
     }
 
     #[test]
-    fn test_find_in_path_unset() {
-        // PATH 未设（var_os 为 None）：找不到任何程序，不 panic
+    fn test_find_program_unset() {
+        // PATH 未设（var_os 为 None）：兜底目录仍在但探不到测试程序名，不 panic。
+        // 程序名用项目假名（不用 "claude"）——真机 /opt/homebrew/bin 可能有真 claude。
         with_path_unset(|| {
-            assert!(!find_in_path("claude"), "unset PATH must not match");
+            assert_eq!(find_program_in(&candidate_dirs(), "mycc-launcher"), None, "unset PATH must not match");
+        });
+    }
+
+    #[test]
+    fn test_find_program_home_local_bin_fallback() {
+        // GUI 短 PATH 场景：launchd 只给 /usr/bin:/bin:/usr/sbin:/sbin，
+        // ~/.local/bin 里的启动器必须靠兜底目录探到（返回绝对路径）。
+        let home = tempdir().unwrap();
+        let bin = home.path().join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("mycc-launcher"), b"#!/bin/sh\n").unwrap();
+        let empty = tempdir().unwrap();
+        with_home_and_path(home.path(), empty.path().as_os_str(), || {
+            assert_eq!(
+                find_program_in(&candidate_dirs(), "mycc-launcher"),
+                Some(bin.join("mycc-launcher")),
+                "home .local/bin fallback must hit under short GUI PATH"
+            );
         });
     }
 
@@ -288,7 +391,13 @@ mod tests {
         with_path(bin.path().as_os_str(), || {
             let cli = resolve_chat_cli(home.path(), Some("mycc-launcher --skip-update"))
                 .expect("launcher present in PATH");
-            assert_eq!(cli.program, "mycc-launcher");
+            // 命中 PATH 也返回绝对路径：GUI 启动下父进程 PATH 只有系统默认
+            // 四目录，裸名交给 execvp 会探到了却起不来
+            assert_eq!(
+                cli.program,
+                bin.path().join("mycc-launcher").to_string_lossy(),
+                "program must resolve to absolute path"
+            );
             assert_eq!(cli.prefix_args, vec!["--skip-update".to_string()]);
             assert_eq!(cli.workdir, home.path().join(".cc-pets"));
             // resolve 不做目录 IO：workdir 由 spawn_internal 落，此处必须未创建
@@ -301,13 +410,52 @@ mod tests {
 
     #[test]
     fn test_resolve_launcher_missing_is_err() {
+        // 注入空候选目录：探不到是确定性事实，不依赖真机装没装
         let home = tempdir().unwrap();
-        let bin = tempdir().unwrap(); // 空 bin：启动器不在 PATH
-        with_path(bin.path().as_os_str(), || {
-            let err = resolve_chat_cli(home.path(), Some("mycc-launcher")).unwrap_err();
-            assert!(err.contains("mycc-launcher"), "err must name the cli: {err}");
-            assert!(err.contains("PATH"), "err must point at PATH: {err}");
+        let err =
+            resolve_chat_cli_in(&[], home.path(), Some("mycc-launcher")).unwrap_err();
+        assert!(err.contains("mycc-launcher"), "err must name the cli: {err}");
+        assert!(err.contains("PATH"), "err must point at PATH: {err}");
+    }
+
+    #[test]
+    fn test_resolve_launcher_in_home_local_bin_resolves_absolute() {
+        // 反馈必改项的验收钉：GUI（launchd）短 PATH 下，配置相对启动器名
+        // 必须经 ~/.local/bin 等用户级兜底目录探到，并以绝对路径交 spawn。
+        let home = tempdir().unwrap();
+        let bin = home.path().join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("mycc-launcher"), b"#!/bin/sh\n").unwrap();
+        let empty = tempdir().unwrap();
+        with_home_and_path(home.path(), empty.path().as_os_str(), || {
+            let cli =
+                resolve_chat_cli(home.path(), Some("mycc-launcher --skip-update"))
+                    .expect("launcher found via ~/.local/bin fallback");
+            assert_eq!(
+                cli.program,
+                bin.join("mycc-launcher").to_string_lossy(),
+                "fallback hit must yield absolute path (GUI spawn relies on it)"
+            );
+            assert_eq!(cli.prefix_args, vec!["--skip-update".to_string()]);
+            assert_eq!(cli.workdir, home.path().join(".cc-pets"));
         });
+    }
+
+    #[test]
+    fn test_resolve_launcher_absolute_path_used_verbatim() {
+        // 配置绝对路径：直查本身存在即可，不经 PATH/兜底目录，原样透传
+        // （GUI 下天然无 PATH 依赖）。
+        let home = tempdir().unwrap();
+        let bin = tempdir().unwrap();
+        let abs = bin.path().join("mycc-launcher");
+        std::fs::write(&abs, b"#!/bin/sh\n").unwrap();
+        let cli = resolve_chat_cli(
+            home.path(),
+            Some(&format!("{} --skip-update", abs.to_string_lossy())),
+        )
+        .expect("absolute launcher path found directly");
+        assert_eq!(cli.program, abs.to_string_lossy());
+        assert_eq!(cli.prefix_args, vec!["--skip-update".to_string()]);
     }
 
     #[test]
@@ -317,13 +465,33 @@ mod tests {
     }
 
     #[test]
-    fn test_resolve_native_fallback_unchanged() {
-        let home = tempdir().unwrap(); // 未配置 → 原生
-        let bin = tempdir().unwrap(); // PATH 里连 claude 都没有：原生不做 PATH 探测，保持现状
-        with_path(bin.path().as_os_str(), || {
-            let cli = resolve_chat_cli(home.path(), None).expect("native needs no PATH check");
-            assert_eq!(cli.program, "claude");
-            assert_eq!(cli.prefix_args, Vec::<String>::new());
+    fn test_resolve_native_not_installed_keeps_bare_name() {
+        // 未配置 → 原生；探不到 claude（注入空候选目录，机器无关）→ 维持
+        // 裸名，「spawn 时才报找不到」的历史语义不变
+        let home = tempdir().unwrap();
+        let cli =
+            resolve_chat_cli_in(&[], home.path(), None).expect("native resolve is infallible");
+        assert_eq!(cli.program, "claude");
+        assert_eq!(cli.prefix_args, Vec::<String>::new());
+        assert_eq!(cli.workdir, home.path());
+    }
+
+    #[test]
+    fn test_resolve_native_found_resolves_absolute() {
+        // 原生 claude 探到（用户级兜底目录）→ 绝对路径：GUI 短 PATH 下裸名
+        // execvp 搜不到，与变体同一堵墙。
+        let home = tempdir().unwrap();
+        let bin = home.path().join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("claude"), b"#!/bin/sh\n").unwrap();
+        let empty = tempdir().unwrap();
+        with_home_and_path(home.path(), empty.path().as_os_str(), || {
+            let cli = resolve_chat_cli(home.path(), None).expect("native resolve is infallible");
+            assert_eq!(
+                cli.program,
+                bin.join("claude").to_string_lossy(),
+                "native claude found via fallback must resolve to absolute path"
+            );
             assert_eq!(cli.workdir, home.path());
         });
     }

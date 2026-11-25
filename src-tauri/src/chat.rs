@@ -190,6 +190,33 @@ fn chat_slot() -> &'static Mutex<Option<Arc<ChatProc>>> {
     CHAT.get_or_init(|| Mutex::new(None))
 }
 
+/// 最近一次 spawn 失败的可见回执（review-feedback round）：spawn 失败只落
+/// debug.log 的话，用户点猫没反应、只能翻日志才知道 launcher 没探到。Err
+/// 存档于此、Ok（含复用/重启成功）清档，气泡窗启动经 [`chat_last_error`]
+/// 查询——首次 spawn 由点猫发起、与气泡窗创建并发，事件会输给窗口加载
+/// 竞态，查询才能兜住；之后窗内失败（chat_restart）前端本来就能从 invoke
+/// 拒绝里拿到，不走这条通道。OnceLock 静态与 [`chat_slot`] 同理由：自包
+/// 含、无 setup 时序依赖。
+static LAST_SPAWN_ERROR: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+
+fn last_spawn_error_slot() -> &'static Mutex<Option<String>> {
+    LAST_SPAWN_ERROR.get_or_init(|| Mutex::new(None))
+}
+
+/// spawn 结果落可见回执并原样透传：Err 存档（气泡下次打开即可见），Ok
+/// 清档（旧失败已失效——会话活着就是最硬的反证）。插在 spawn_chat /
+/// chat_restart 与 spawn_internal 之间，一处收口。
+fn record_spawn_result<T>(result: Result<T, String>) -> Result<T, String> {
+    let mut slot = last_spawn_error_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    match &result {
+        Ok(_) => *slot = None,
+        Err(e) => *slot = Some(e.clone()),
+    }
+    result
+}
+
 /// 退出落盘前等待 stderr 线程收尾的上限（有界等待，防收殓方被卡死）。
 const STDERR_TAIL_WAIT: Duration = Duration::from_millis(200);
 
@@ -326,13 +353,14 @@ pub fn spawn_chat(app: AppHandle, state: State<'_, AppState>) -> Result<String, 
                 .map_or(false, |st| st.is_none())
             {
                 crate::log_line("chat already running; reusing (no respawn)");
-                return Ok("already running".to_string());
+                // 复用也是 Ok：顺手清掉可能残留的旧失败回执（会话活着即失效）
+                return record_spawn_result(Ok("already running".to_string()));
             }
         }
     }
     let _ = stop_internal(&state);
 
-    spawn_internal(&app, &state)
+    record_spawn_result(spawn_internal(&app, &state))
 }
 
 /// spawn 的实际执行体（acceptance-fix-10 从 spawn_chat 抽出，供
@@ -345,8 +373,9 @@ fn spawn_internal(app: &AppHandle, state: &AppState) -> Result<String, String> {
 
     let home = dirs::home_dir().ok_or_else(|| "home dir not found".to_string())?;
     // CLI 形态解析：settings 配了 claudeChatLauncher（封装变体）则走启动器，
-    // PATH 上缺它时落日志原地失败，不静默回退裸 claude（变体经自有鉴权/
-    // 鉴权启动，回退只会把失败藏得更深）。
+    // PATH 与用户级兜底目录（~/.local/bin 等，见 find_program）都缺它时落
+    // 日志原地失败，不静默回退裸 claude（变体经自有鉴权体系启动，回退只会
+    // 把失败藏得更深）。
     let settings = crate::settings::load();
     let cli = match resolve_chat_cli(&home, settings.claude_chat_launcher.as_deref()) {
         Ok(cli) => cli,
@@ -557,7 +586,19 @@ fn spawn_internal(app: &AppHandle, state: &AppState) -> Result<String, String> {
 /// DOM/chatLog（chat-clear-history 事件）。只关心成败，pid 不外泄。
 #[tauri::command(async)]
 pub fn chat_restart(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    spawn_internal(&app, &state).map(|_| ())
+    record_spawn_result(spawn_internal(&app, &state).map(|_| ()))
+}
+
+/// 气泡窗启动时查询最近一次 spawn 失败（None = 上次成功/从未失败）。
+/// 与 spawn 的并发竞态互补：spawn 失败时气泡窗多半还在创建中，事件收不
+/// 到，只能由窗加载后主动来查；窗已开后的失败（restart）前端经 invoke
+/// 拒绝自感知，不走这条通道。
+#[tauri::command]
+pub fn chat_last_error() -> Option<String> {
+    last_spawn_error_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
 }
 
 /// 向常驻 claude 写一条 user 消息（双向 stream-json 协议）。

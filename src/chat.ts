@@ -407,6 +407,23 @@ window.addEventListener("unhandledrejection", (e) => {
   logLine(`[chat] unhandled rejection: ${String(e.reason)}`);
 });
 
+// Spawn 失败回执（review-feedback round）：首次 spawn 由点猫发起，与气泡窗
+// 创建并发——失败时本窗多半还没建好，事件收不到，只能启动时主动查后端存
+// 档（chat.rs LAST_SPAWN_ERROR）。有则挂一条系统行，别让用户对着空气泡翻
+// 日志才知道 launcher 没探到。之后窗内的失败（重开）走 chat_restart 的
+// invoke 拒绝，已另有 toast + sysline。
+invoke<string | null>("chat_last_error")
+  .then((err) => {
+    if (err) {
+      logLine(`[chat] last spawn error: ${err}`);
+      appendSysline(`聊天启动失败：${err}`);
+    }
+  })
+  .catch((err: unknown) => {
+    console.error("chat_last_error failed:", err);
+    logLine(`[chat] chat_last_error failed: ${String(err)}`);
+  });
+
 // ===== 外观（v1.3.x：设置迁入原生设置窗口，本窗只消费事件）=====
 //
 // 四项设置（风格/透明度/皮肤/大小）的 UI 与 save_settings/事件发射已迁入
