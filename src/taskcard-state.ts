@@ -3,14 +3,22 @@
 //! pet 窗在每个 sessions-snapshot tick / turn-complete / ×关闭回执时调用
 //! [`decideTaskCard`]，把决策经 `task-card-update` 事件下发给卡片窗（窗的
 //! show/hide/setSize/动画归卡片窗页面执行，pet 只裁决）。判定顺序：
-//! ① 完成翻转在保持期内（now < expiresAt）最高优先——「✓ 完成」卡片压过
-//! 一切 busy；② 其后最近活跃的 busy 会话（updatedAtMs 最大者）→ running
-//! 卡，但 × 闩命中（dismissedSid === 该会话）则保持隐藏——本回合安静；
-//! ③ 其余一律隐藏。
 //!
-//! × 闩的生命周期：sid 键控。被关会话仍在 busy → 闩有效（不刷屏）；该会
-//! 话离开 busy（回合结束）→ clearDismissal 置真，pet 侧清闩——同一会话
-//! 下回合 idle→busy 重新浮现，跨回合不静音。
+//! ⓪ 气泡让位——running 与 done 一律隐藏（无模式例外）；
+//! ① 「✓ 完成」翻转在保持期内（now < expiresAt）压过一切 busy；但 × 闩
+//!    命中（dismissedSid === completion.sid）时静音——终审裁决（I2）：规
+//!    格反目标「× 后必须安静到下回合」覆盖完成致意。闩的清除在 pet 窗的
+//!    turn-complete 处理里（同 sid 回合结束即清，下回合恢复）；
+//! ② 最近活跃的 busy 行（updatedAtMs 最大者）→ running 卡，× 闩命中则
+//!    本回合安静；
+//! ③ 其余隐藏。
+//!
+//! × 闩的生命周期：sid 键控，**清除只发生在 pet 窗 turn-complete 处理**
+//! （被 × 会话的回合结束 → 清闩，本回合致意静音、下回合恢复）。不在
+//! tick 里按「离开 busy」清——首尾相接的回合快照里 sid 从不离开 busy，
+//! tick 清会把「下回合回来」变「下回合静音」（终审 Minor 2 即此坑）。
+
+import { projectOf } from "./format";
 
 /** 完成翻转的保持时长（epoch ms 差值口径）。 */
 export const DONE_HOLD_MS = 4000;
@@ -18,6 +26,10 @@ export const DONE_HOLD_MS = 4000;
 /** 会话行的结构化最小类型——main.ts 的 SessionRow 结构兼容，直接传即可。 */
 export interface TaskCardSession {
   sessionId: string;
+  /** 注册表 status 原样值（"busy" / "idle" / "shell"…）。注意不是
+   * session-status 事件的 "working" 布尔字段名（终审 C2）。 */
+  status: string;
+  cwd: string;
   updatedAtMs: number;
   activity: string | null;
 }
@@ -30,8 +42,8 @@ export interface ActiveCompletion {
 }
 
 export interface TaskCardInputs {
-  /** status==="working" 的行，乱序传入（函数内部取最近）。 */
-  busyRows: TaskCardSession[];
+  /** 全量会话行，乱序传入；busy 过滤在本函数内（字面量才钉得住）。 */
+  rows: TaskCardSession[];
   /** × 闩（本回合被关掉的 sid），无则 null。 */
   dismissedSid: string | null;
   /** 聊天气泡可见 → 卡片让位。 */
@@ -47,55 +59,53 @@ export interface TaskCardDecision {
   sid: string | null;
   project: string | null;
   activity: string | null;
-  /** true = 闩应清（被关会话已离开 busy）。 */
-  clearDismissal: boolean;
 }
 
 export function decideTaskCard(inputs: TaskCardInputs): TaskCardDecision {
-  const { busyRows, dismissedSid, bubbleVisible, completion, now } = inputs;
+  const { rows, dismissedSid, bubbleVisible, completion, now } = inputs;
 
-  // clearDismissal 与可见性判定独立：闩住的会话已不在 busy → 无论本次
-  // 显示什么，闩都该清（跨回合静音是反目标）。
-  const clearDismissal =
-    dismissedSid !== null && !busyRows.some((r) => r.sessionId === dismissedSid);
+  const hidden: TaskCardDecision = {
+    visible: false,
+    mode: "running",
+    sid: null,
+    project: null,
+    activity: null,
+  };
 
-  // ⓪ 气泡让位（design：气泡开着时卡片让位，无模式例外）——running 与
-  // done 一律隐藏，clearDismissal 不受影响。
-  if (bubbleVisible) {
-    return { visible: false, mode: "running", sid: null, project: null, activity: null, clearDismissal };
-  }
+  // ⓪ 气泡让位（无模式例外）
+  if (bubbleVisible) return hidden;
 
-  // ① 完成翻转保持期内最高优先
-  if (completion !== null && now < completion.expiresAt) {
+  // ① 完成翻转保持期内最高优先；被 × 会话的致意一并静音（规格反目标）
+  if (
+    completion !== null &&
+    now < completion.expiresAt &&
+    dismissedSid !== completion.sid
+  ) {
     return {
       visible: true,
       mode: "done",
       sid: completion.sid,
       project: completion.project,
       activity: null,
-      clearDismissal,
     };
   }
 
-  // ② 最近活跃的 busy 会话 → running 卡（× 闩命中则本回合安静）
+  // ② 最近活跃的 busy 行 → running 卡（× 闩命中则本回合安静）
   let target: TaskCardSession | null = null;
-  for (const r of busyRows) {
+  for (const r of rows) {
+    if (r.status !== "busy") continue;
     if (target === null || r.updatedAtMs > target.updatedAtMs) target = r;
   }
-  if (target !== null) {
-    if (dismissedSid !== null && dismissedSid === target.sessionId) {
-      return { visible: false, mode: "running", sid: null, project: null, activity: null, clearDismissal };
-    }
+  if (target !== null && dismissedSid !== target.sessionId) {
     return {
       visible: true,
       mode: "running",
       sid: target.sessionId,
-      project: null,
+      project: projectOf(target.cwd),
       activity: target.activity,
-      clearDismissal,
     };
   }
 
   // ③ 其余隐藏
-  return { visible: false, mode: "running", sid: null, project: null, activity: null, clearDismissal };
+  return hidden;
 }

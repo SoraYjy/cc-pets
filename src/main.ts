@@ -35,7 +35,6 @@ import {
   decideTaskCard,
   DONE_HOLD_MS,
   type ActiveCompletion,
-  type TaskCardSession,
 } from "./taskcard-state";
 
 const PET_BASE = "/pet";
@@ -507,6 +506,11 @@ function setupListeners(): void {
       project: projectOf(e.payload.cwd),
       expiresAt: Date.now() + DONE_HOLD_MS,
     };
+    // 本回合已被 ×：完成致意一并静音（终审 I2，规格反目标「× 后安静到
+    // 下回合」），闩在此清——下回合恢复浮现。闩不在 tick 里按「离开
+    // busy」清：首尾相接的回合快照中 sid 从不离开 busy，会把下回合也
+    // 静音（终审 Minor 2 即此坑）。
+    if (taskCardDismissedSid === e.payload.sessionId) taskCardDismissedSid = null;
     void taskCardTick();
     const project = projectOf(e.payload.cwd);
     const dur = formatDuration(e.payload.durationMs);
@@ -585,7 +589,13 @@ function setupListeners(): void {
   // 任务浮窗回执两则：× 关闭 → 盖 sid 闩并重新裁决（本回合静音，回合结束
   // 由判定清闩）；高度回报 → 记账 + 可见时重锚定（高度变 → 锚点变）。
   void listen<TaskCardDismissedPayload>("task-card-dismissed", (e) => {
-    taskCardDismissedSid = e.payload.sid;
+    if (taskCardCompletion !== null && taskCardCompletion.sid === e.payload.sid) {
+      // done 卡上的 ×：清保持态立即收场，不盖回合闩——回合已结束，闩只
+      // 会错杀下回合（终审 I2 附带缺陷：done 卡 × 最长 4 秒无响应）
+      taskCardCompletion = null;
+    } else {
+      taskCardDismissedSid = e.payload.sid; // running 卡上的 ×：本回合静音
+    }
     void taskCardTick();
   });
   void listen<TaskCardHeightPayload>("task-card-height", (e) => {
@@ -903,17 +913,16 @@ async function chatBubbleVisible(): Promise<boolean> {
 // taskcard-state.ts（纯函数，回归钉在那层），这里只做编排：取数 → 裁决
 // → 惰性建窗 → 下发 → 锚定。
 async function taskCardTick(): Promise<void> {
-  const busyRows: TaskCardSession[] = (latestSessions?.sessions ?? [])
-    .filter((s) => s.status === "working")
-    .map((s) => ({ sessionId: s.sessionId, updatedAtMs: s.updatedAtMs, activity: s.activity }));
   const decision = decideTaskCard({
-    busyRows,
+    // SessionRow 结构兼容 TaskCardSession（终审 C2：busy 过滤在纯函数内，
+    // 注册表 status 原样值是 "busy"——"working" 是 session-status 事件的
+    // 字段名，不是行值）
+    rows: latestSessions?.sessions ?? [],
     dismissedSid: taskCardDismissedSid,
     bubbleVisible: await chatBubbleVisible(),
     completion: taskCardCompletion,
     now: Date.now(),
   });
-  if (decision.clearDismissal) taskCardDismissedSid = null;
   taskCardShowing = decision.visible;
 
   // 惰性：不可见且窗未建 → 整个跳过（启动不凭空建空窗；窗已建则仍要
@@ -946,7 +955,12 @@ async function taskCardTick(): Promise<void> {
 async function ensureTaskCardWindow(): Promise<WebviewWindow | null> {
   try {
     const existing = await WebviewWindow.getByLabel(TASK_CARD_LABEL);
-    if (existing) return existing;
+    if (existing) {
+      // 终审 C3：槽必须随每条返回路径落账——不赋值则 taskCardWin 恒为
+      // null，隐藏下发 / 拖拽跟随 / 高度重锚全是死代码
+      taskCardWin = existing;
+      return existing;
+    }
   } catch (err) {
     showDebug(`taskcard getByLabel failed: ${errorText(err)}`);
   }
@@ -967,6 +981,14 @@ async function ensureTaskCardWindow(): Promise<WebviewWindow | null> {
     visibleOnAllWorkspaces: true,
     acceptFirstMouse: true,
     visible: false,
+    // 终审 I1（探针实证）：默认 show 会 makeKey——卡片弹出处会抢掉多会话
+    // 面板焦点（light-dismiss 收面板）、打断进行中的拖拽。卡片永不 key：
+    // focusable:false（macOS → nonactivating panel，点击 × 照常收）
+    focusable: false,
+  });
+  taskCardWin = card;
+  void card.once("tauri://destroyed", () => {
+    taskCardWin = null;
   });
   void card.once("tauri://created", () => {
     taskCardCreateInFlight = false;
