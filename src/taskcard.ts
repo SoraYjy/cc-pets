@@ -3,10 +3,14 @@
 //! `task-card-update` 决策，负责三件事：
 //! ① 渲染（textContent 注入，零 innerHTML——项目红线）
 //! ② 自测内容高度 → setSize + 回报 `task-card-height`（pet 拿去锚定）
-//! ③ 窗的 show/hide 与入场/退场动画（.enter / .leaving）
+//! ③ 窗的 show/hide 与入场/退场过渡（.enter / .leaving）
 //!
 //! × 只发回执（`task-card-dismissed`），**不自行 hide**——状态单向：
 //! pet 收到回执重新裁决，下发 visible false 后本页才退场。
+//!
+//! 终审 C1 红线：本窗以 visible:false 创建，隐藏态 WebKit 挂起
+//! requestAnimationFrame（探针实证 5s rafFired=0）——show/setSize 链
+//! **绝不经过 rAF**，全部走「unhide → 同步量高 → setSize → show」。
 //!
 //! wire shape 与 pet 窗各自声明副本（沿 chat-event 先例）。
 
@@ -23,7 +27,6 @@ interface TaskCardUpdatePayload {
 }
 
 const CARD_WIDTH = 300;
-const ENTER_MS = 220; // 略大于 css card-in 200ms，动画结束摘 .enter
 const LEAVE_MS = 150; // 与 taskcard.css .leaving 的 transition 同步
 
 const cardEl = document.getElementById("task-card") as HTMLElement;
@@ -33,63 +36,21 @@ const closeBtn = document.getElementById("card-close") as HTMLButtonElement;
 
 const win = getCurrentWindow();
 
-// 当前卡片承载的会话（× 回执要带回给 pet 按闩消音）
+// 当前卡片承载的会话（× 回执要带回给 pet）
 let currentSid: string | null = null;
 // 页面侧可见性镜像（驱动 show/enter 与 leaving→hide 分支）
 let shown = false;
 let leaveTimer: number | null = null;
 
-// 高度回报：pet 拿去算锚定位置（positionNearPet 需要卡片当前高度）
-function reportHeight(): void {
-  const h = Math.ceil(cardEl.getBoundingClientRect().height);
-  win
-    .setSize(new LogicalSize(CARD_WIDTH, h))
-    .catch((err: unknown) => console.error("taskcard setSize failed:", err));
-  emit("task-card-height", { height: h }).catch(
-    (err: unknown) => console.error("task-card-height emit failed:", err),
-  );
-}
-
 function render(p: TaskCardUpdatePayload): void {
-  currentSid = p.sid;
-  cardEl.classList.toggle("done", p.mode === "done");
-  // textContent 注入（红线）；project null → 空串（pet 侧 visible false 时不走这）
-  projectEl.textContent = p.project ?? "";
-  if (p.activity !== null) {
-    activityEl.textContent = p.activity;
-    activityEl.style.display = "";
-  } else {
-    activityEl.textContent = "";
-    activityEl.style.display = "none"; // 无活动不渲染空行
-  }
-
-  if (p.visible) {
+  if (!p.visible) {
+    if (!shown) return;
+    shown = false;
     if (leaveTimer !== null) {
-      window.clearTimeout(leaveTimer); // 退场中途翻回：撤掉 pending hide
+      window.clearTimeout(leaveTimer);
       leaveTimer = null;
     }
-    cardEl.classList.remove("leaving");
-    const firstShow = !shown;
-    shown = true;
-    cardEl.hidden = false;
-    if (firstShow) {
-      // 先量高 setSize 再 show：避免旧尺寸闪帧（隐藏态量高不可靠——
-      // hidden 元素 rect 为 0，故先 unhide 量，随后立即 show）
-      requestAnimationFrame(() => {
-        const h = Math.ceil(cardEl.getBoundingClientRect().height);
-        win
-          .setSize(new LogicalSize(CARD_WIDTH, h))
-          .then(() => win.show())
-          .then(() => {
-            cardEl.classList.add("enter");
-            window.setTimeout(() => cardEl.classList.remove("enter"), ENTER_MS);
-            emit("task-card-height", { height: h }).catch(() => {});
-          })
-          .catch((err: unknown) => console.error("taskcard show failed:", err));
-      });
-    }
-  } else if (shown) {
-    shown = false;
+    // 内容保持原样淡出（终审 M3：先抹空再淡出 = 一枚变矮的空白卡）
     cardEl.classList.add("leaving");
     leaveTimer = window.setTimeout(() => {
       leaveTimer = null;
@@ -97,11 +58,49 @@ function render(p: TaskCardUpdatePayload): void {
       cardEl.hidden = true;
       win.hide().catch((err: unknown) => console.error("taskcard hide failed:", err));
     }, LEAVE_MS);
+    return;
   }
-  // 内容尺寸变化的常规回报（首显路径已在上面量过，这里统一兜一次）
-  requestAnimationFrame(() => {
-    if (shown) reportHeight();
-  });
+
+  currentSid = p.sid;
+  cardEl.classList.toggle("done", p.mode === "done");
+  // textContent 注入（红线）；project null → 空串
+  projectEl.textContent = p.project ?? "";
+  if (p.activity !== null) {
+    activityEl.textContent = p.activity;
+    activityEl.style.display = "";
+  } else {
+    activityEl.textContent = "";
+    activityEl.style.display = "none"; // 无活动不渲染空行（不空白卡）
+  }
+
+  if (leaveTimer !== null) {
+    // 退场中途翻回：撤掉 pending hide 与淡出样式
+    window.clearTimeout(leaveTimer);
+    leaveTimer = null;
+    cardEl.classList.remove("leaving");
+  }
+  const wasHidden = !shown;
+  shown = true;
+  cardEl.hidden = false;
+  // 入场：先挂 .enter（opacity 0 / translateY 8px 的过渡起点）再 show，
+  // 揭幕后摘类触发过渡——满透明度态永不暴露（终审 M4）
+  if (wasHidden) cardEl.classList.add("enter");
+
+  // 同步量高：getBoundingClientRect 强制同步重排，unhide 后即可量。
+  // 口径 = margin-box（css 留了 16px 阴影呼吸位，漏掉会被窗沿裁掉——终审 M5）
+  const rect = cardEl.getBoundingClientRect();
+  const margins = getComputedStyle(cardEl);
+  const h = Math.ceil(
+    rect.height + parseFloat(margins.marginTop) + parseFloat(margins.marginBottom),
+  );
+  win
+    .setSize(new LogicalSize(CARD_WIDTH, h))
+    .then(() => win.show())
+    .then(() => {
+      emit("task-card-height", { height: h }).catch(() => {});
+      if (wasHidden) cardEl.classList.remove("enter"); // 触发入场过渡
+    })
+    .catch((err: unknown) => console.error("taskcard show failed:", err));
 }
 
 void listen<TaskCardUpdatePayload>("task-card-update", (e) => {
