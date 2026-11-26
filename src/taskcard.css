@@ -12,9 +12,7 @@ body {
 /* 堆叠容器四周留 16px 呼吸位：box-shadow 需要窗口内的绘制空间，贴满
    窗口会被窗沿裁掉（终审 M5）；宽高由脚本量 margin-box 后 setSize。 */
 #task-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  position: relative;
   margin: 16px;
   /* transition 放基类（摘类才有动画）；.enter 只定义起点 */
   transition: opacity 200ms ease-out, transform 200ms ease-out;
@@ -32,9 +30,13 @@ body {
   transition: opacity 150ms ease-out;
 }
 
-/* 单张卡（多任务堆叠，最新的在最上） */
+/* 单张卡——**牌堆层叠**（Sora 语义：后出的浮在前出的上面，关掉上层才
+   看得到下层）：绝对定位同位叠放，z-index 与 top 由脚本按深度写；
+   底缘露出 5px/层的阶梯作层数提示，关掉上层时整叠 200ms 下沉归位。 */
 .task-card {
-  position: relative;
+  position: absolute;
+  left: 0;
+  right: 0;
   box-sizing: border-box;
   background: rgba(255, 255, 255, 0.97);
   border-radius: 12px;
@@ -42,6 +44,7 @@ body {
   padding: 10px 12px;
   font: 13px -apple-system, system-ui, sans-serif;
   color: #1d1d1f;
+  transition: top 200ms ease-out;
 }
 
 /* 新挂载的卡播入场动画（挂 .fresh 才有——in-place 更新的旧卡不重播） */
@@ -81,8 +84,9 @@ body {
   text-overflow: ellipsis;
 }
 
-/* × 平时若隐若现；悬停显形并放大、移开缩回——有点动感（Sora 指定）。
-   padding 撑出足够命中区（终审 M5：纯字形只有 ~10×14px，太难点） */
+/* × 平时若隐若现；光标靠近（.hot，脚本轮询点亮——focusable:false 窗收
+   不到 mousemove，CSS :hover 不工作）显形并放大、移开缩回，带过渡。
+   padding 撑出足够命中区（终审 M5）。:hover 作原生事件可用时的增强。 */
 .card-close {
   position: absolute;
   top: 2px;
@@ -98,7 +102,8 @@ body {
   transition: opacity 150ms ease, transform 150ms ease, color 150ms ease;
 }
 
-.card-close:hover {
+.card-close:hover,
+.card-close.hot {
   opacity: 1;
   color: #1d1d1f;
   transform: scale(1.35);
