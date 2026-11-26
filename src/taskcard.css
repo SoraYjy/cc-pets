@@ -1,0 +1,84 @@
+/* 任务卡片窗（taskcard.html）：白卡片、圆角阴影、优雅入场。
+   窗体本身透明（WebviewWindow transparent），视觉全在本层。 */
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  overflow: hidden;
+}
+
+#task-card {
+  position: relative;
+  box-sizing: border-box;
+  background: rgba(255, 255, 255, 0.97);
+  border-radius: 12px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+  padding: 10px 12px;
+  font: 13px -apple-system, system-ui, sans-serif;
+  color: #1d1d1f;
+}
+
+/* done 模式：项目名前缀 ✓（绿色） */
+#task-card.done #card-project::before {
+  content: "✓ ";
+  color: #34c759;
+  font-weight: 700;
+}
+
+#card-project {
+  font-weight: 600;
+  /* 给右上角的 × 留出空间，避免长项目名顶到按钮下 */
+  padding-right: 18px;
+}
+
+#card-activity {
+  color: #6e6e73;
+  margin-top: 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* × 平时若隐若现，悬停显形（design 定稿） */
+#card-close {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  opacity: 0.3;
+  border: none;
+  background: none;
+  padding: 0 2px;
+  font-size: 14px;
+  line-height: 1;
+  color: #6e6e73;
+  cursor: pointer;
+}
+
+#card-close:hover {
+  opacity: 1;
+  color: #1d1d1f;
+}
+
+/* 入场：淡入 + 从头后滑出（200ms ease-out）；动画结束移除 .enter */
+#task-card.enter {
+  animation: card-in 200ms ease-out;
+}
+
+@keyframes card-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* 退场：150ms 淡出，hide() 由脚本在 transition 后调用 */
+#task-card.leaving {
+  opacity: 0;
+  transition: opacity 150ms ease-out;
+}
