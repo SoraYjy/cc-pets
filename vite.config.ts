@@ -8,9 +8,10 @@ export default defineConfig(() => ({
   // serve assets/ as static root so /pet/pet.json and /pet/spritesheet.png are reachable
   publicDir: "assets",
 
-  // four entries: the pet window (index.html), the chat bubble window
-  // (chat.html), the sessions panel (sessions.html, v1.2 Task 4) and the
-  // settings window (settings.html, v1.3.x Task 1)
+  // five entries: the pet window (index.html), the chat bubble window
+  // (chat.html), the sessions panel (sessions.html, v1.2 Task 4), the
+  // settings window (settings.html, v1.3.x Task 1) and the task card
+  // (taskcard.html, 2026-11 task-card round)
   build: {
     rollupOptions: {
       input: {
@@ -18,6 +19,7 @@ export default defineConfig(() => ({
         chat: "chat.html",
         sessions: "sessions.html",
         settings: "settings.html",
+        taskcard: "taskcard.html",
       },
     },
   },

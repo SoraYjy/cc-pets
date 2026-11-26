@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="stylesheet" href="/src/taskcard.css" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>cc-pets 任务</title>
+    <script type="module" src="/src/taskcard.ts" defer></script>
+  </head>
+  <!-- 任务卡片窗：pet 窗裁决、本页纯执行（task-card-update 驱动）。
+       初始 hidden——首帧由 update 事件揭幕，避免白卡闪现。 -->
+  <body>
+    <div id="task-card" hidden>
+      <button id="card-close" type="button" title="关闭">×</button>
+      <div id="card-project"></div>
+      <div id="card-activity"></div>
+    </div>
+  </body>
+</html>
