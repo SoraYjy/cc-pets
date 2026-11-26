@@ -1,4 +1,4 @@
-/* 任务卡片窗（taskcard.html）：白卡片、圆角阴影、优雅入场。
+/* 任务卡片窗（taskcard.html）：白卡片堆叠、圆角阴影、优雅入场。
    窗体本身透明（WebviewWindow transparent），视觉全在本层。 */
 
 html,
@@ -9,37 +9,71 @@ body {
   overflow: hidden;
 }
 
-/* 卡片本体四周留 16px 呼吸位：box-shadow 需要窗口内的绘制空间，贴满
-   窗口会被窗沿裁掉（终审 M5）；宽高由脚本量 #task-card 含 margin 实际
-   尺寸后 setSize。 */
-#task-card {
+/* 堆叠容器四周留 16px 呼吸位：box-shadow 需要窗口内的绘制空间，贴满
+   窗口会被窗沿裁掉（终审 M5）；宽高由脚本量 margin-box 后 setSize。 */
+#task-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 16px;
+  /* transition 放基类（摘类才有动画）；.enter 只定义起点 */
+  transition: opacity 200ms ease-out, transform 200ms ease-out;
+}
+
+/* 入场起点：脚本在 unhide 后挂 .enter，揭幕后摘类 → 过渡到常态。 */
+#task-stack.enter {
+  opacity: 0;
+  transform: translateY(8px);
+}
+
+/* 退场：150ms 淡出（覆盖基类 200ms），hide() 由脚本在超时后调用 */
+#task-stack.leaving {
+  opacity: 0;
+  transition: opacity 150ms ease-out;
+}
+
+/* 单张卡（多任务堆叠，最新的在最上） */
+.task-card {
   position: relative;
   box-sizing: border-box;
-  margin: 16px;
   background: rgba(255, 255, 255, 0.97);
   border-radius: 12px;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
   padding: 10px 12px;
   font: 13px -apple-system, system-ui, sans-serif;
   color: #1d1d1f;
-  /* transition 放基类（摘类才有动画）；.enter 只定义起点 */
-  transition: opacity 200ms ease-out, transform 200ms ease-out;
+}
+
+/* 新挂载的卡播入场动画（挂 .fresh 才有——in-place 更新的旧卡不重播） */
+.task-card.fresh {
+  animation: card-in 200ms ease-out;
+}
+
+@keyframes card-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 /* done 模式：项目名前缀 ✓（绿色） */
-#task-card.done #card-project::before {
+.task-card.done .card-project::before {
   content: "✓ ";
   color: #34c759;
   font-weight: 700;
 }
 
-#card-project {
+.card-project {
   font-weight: 600;
   /* 给右上角的 × 留出空间，避免长项目名顶到按钮下 */
-  padding-right: 18px;
+  padding-right: 22px;
 }
 
-#card-activity {
+.card-activity {
   color: #6e6e73;
   margin-top: 4px;
   white-space: nowrap;
@@ -47,9 +81,9 @@ body {
   text-overflow: ellipsis;
 }
 
-/* × 平时若隐若现，悬停显形（design 定稿）；padding 撑出足够命中区
-   （终审 M5：纯字形只有 ~10×14px，太难点） */
-#card-close {
+/* × 平时若隐若现；悬停显形并放大、移开缩回——有点动感（Sora 指定）。
+   padding 撑出足够命中区（终审 M5：纯字形只有 ~10×14px，太难点） */
+.card-close {
   position: absolute;
   top: 2px;
   right: 4px;
@@ -61,23 +95,11 @@ body {
   line-height: 1;
   color: #6e6e73;
   cursor: pointer;
+  transition: opacity 150ms ease, transform 150ms ease, color 150ms ease;
 }
 
-#card-close:hover {
+.card-close:hover {
   opacity: 1;
   color: #1d1d1f;
-}
-
-/* 入场起点：脚本在 unhide 后挂 .enter，揭幕后摘类 → 过渡到常态。
-   （keyframes 在 show 之后才加会闪一帧满透明度态——transition 起点法
-   对隐藏窗更稳，终审 M4。） */
-#task-card.enter {
-  opacity: 0;
-  transform: translateY(8px);
-}
-
-/* 退场：150ms 淡出（覆盖基类 200ms），hide() 由脚本在超时后调用 */
-#task-card.leaving {
-  opacity: 0;
-  transition: opacity 150ms ease-out;
+  transform: scale(1.35);
 }
