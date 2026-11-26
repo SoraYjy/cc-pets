@@ -36,6 +36,7 @@ import {
   DONE_HOLD_MS,
   type ActiveCompletion,
 } from "./taskcard-state";
+import { computePlacement } from "./placement";
 
 const PET_BASE = "/pet";
 const CELL_W = 192;
@@ -807,8 +808,6 @@ async function positionNearPet(
   width: number,
   height: number,
 ): Promise<{ x?: number; y?: number }> {
-  let x: number | undefined;
-  let y: number | undefined;
   const petWin = getCurrentWindow();
   const [mon, petPos, petSize, probeSf] = await Promise.all([
     currentMonitor().catch((err: unknown) => {
@@ -829,53 +828,41 @@ async function positionNearPet(
       return 1;
     }),
   ]);
+  if (!petPos || !petSize) return {};
   const sf = mon?.scaleFactor ?? probeSf ?? 1;
-  if (petPos && petSize) {
-    const petL = {
-      x: petPos.x / sf,
-      y: petPos.y / sf,
-      w: petSize.width / sf,
-      h: petSize.height / sf,
-    };
-    // Sprite-aware vertical anchor (final-review 必修 1): the pet window is
-    // oversized (288×312) and the sprite layer scales bottom-center, so the
-    // visible head top is NOT the window top:
-    //   head = petTop + ELEM_Y + elemYShift + CELL_H × (1 − petZoom)
-    // (zoom 1.0 → head at +104, 0.5 → +208, 1.5 → +0 = the window top;
-    // elemYShift = 顶部贴线的窗内上滑，见 dragTick / splitVerticalTarget).
-    // Bubbles/panels sit 8px above that head line; at zoom 1.5 this
-    // reproduces the legacy window-top anchoring exactly.
-    const headTop = petL.y + ELEM_Y + elemYShift + CELL_H * (1 - clampPetZoom(petZoom));
-    x = Math.round(petL.x + (petL.w - width) / 2);
-    y = Math.round(headTop - CHAT_GAP_PX - height);
-    if (mon) {
-      const monL = {
-        x: mon.position.x / sf,
-        y: mon.position.y / sf,
-        w: mon.size.width / sf,
-        h: mon.size.height / sf,
-      };
-      if (y < monL.y) {
-        // no headroom above → try to the right of the pet; the bubble top
-        // stays on the head line (side fallback keeps the same anchor)
-        x = Math.round(petL.x + petL.w + CHAT_GAP_PX);
-        y = Math.round(headTop);
-        if (x + width > monL.x + monL.w) {
-          // right overflows → try to the left of the pet
-          x = Math.round(petL.x - width - CHAT_GAP_PX);
+  const petL = {
+    x: petPos.x / sf,
+    y: petPos.y / sf,
+    w: petSize.width / sf,
+    h: petSize.height / sf,
+  };
+  // Sprite-aware vertical anchor (final-review 必修 1): the pet window is
+  // oversized (288×312) and the sprite layer scales bottom-center, so the
+  // visible head top is NOT the window top:
+  //   head = petTop + ELEM_Y + elemYShift + CELL_H × (1 − petZoom)
+  // (zoom 1.0 → head at +104, 0.5 → +208, 1.5 → +0 = the window top;
+  // elemYShift = 顶部贴线的窗内上滑，见 dragTick / splitVerticalTarget).
+  // Bubbles/panels sit 8px above that head line; at zoom 1.5 this
+  // reproduces the legacy window-top anchoring exactly.
+  const headTop = petL.y + ELEM_Y + elemYShift + CELL_H * (1 - clampPetZoom(petZoom));
+  // 放置算法本体在 placement.ts（纯函数 + 金测：正上→右→左回退、显示器
+  // 钳制、workArea 下界），此处只做探针取数与逻辑坐标换算。
+  return computePlacement({
+    mon: mon
+      ? {
+          x: mon.position.x / sf,
+          y: mon.position.y / sf,
+          w: mon.size.width / sf,
+          h: mon.size.height / sf,
+          workAreaTop: mon.workArea.position.y / sf,
         }
-      }
-      // final clamp into the monitor; without a monitor skip it entirely.
-      // y 下界用可见区顶（workArea = 菜单栏下缘，物理 → 逻辑换算同 monL），
-      // 不用完整 bounds 顶：侧向 fallback 后 headTop<0 可达，钳回完整顶会
-      // 让气泡顶条压进菜单栏区（~24 逻辑 px）。字段语义与 drag.ts（v1.3
-      // Task 2）的 workArea 用法一致。水平与底部钳制不动（dock 行为未变）。
-      const workAreaTopLogical = mon.workArea.position.y / sf;
-      x = Math.min(Math.max(x, monL.x), monL.x + monL.w - width);
-      y = Math.min(Math.max(y, workAreaTopLogical), monL.y + monL.h - height);
-    }
-  }
-  return { x, y };
+      : null,
+    pet: { x: petL.x, y: petL.y, w: petL.w },
+    headTop,
+    width,
+    height,
+    gap: CHAT_GAP_PX,
+  });
 }
 
 // Re-anchor an existing bubble/panel window to the cat's current position
