@@ -136,4 +136,48 @@ describe("decideTaskCard", () => {
     });
     expect(d.visible).toBe(false);
   });
+
+  // ---- 设计语义钉（2026-11-26 后台评审补）：以下三条钉住 doc 注释声明
+  // 的裁决，防止未来重构悄悄翻转 ----
+
+  it("test_decide_completion_flip_beats_busy_session_during_hold", () => {
+    // 「✓ 完成」保持期内压过一切 busy（busy 会话等翻转淡出后再接管）
+    const d = decideTaskCard({
+      busyRows: [row("s2", 3000, "Bash: next")],
+      dismissedSid: null,
+      bubbleVisible: false,
+      completion: COMPLETION,
+      now: 2000 - 1,
+    });
+    expect(d.visible).toBe(true);
+    expect(d.mode).toBe("done");
+    expect(d.sid).toBe("s1");
+  });
+
+  it("test_decide_completion_flip_yields_to_bubble_too", () => {
+    // 气泡让位无模式例外：done 卡同样让（裁决：全局早退）
+    const d = decideTaskCard({
+      busyRows: [],
+      dismissedSid: null,
+      bubbleVisible: true,
+      completion: COMPLETION,
+      now: 2000 - 1,
+    });
+    expect(d.visible).toBe(false);
+  });
+
+  it("test_decide_completion_flip_shows_even_for_dismissed_session", () => {
+    // × 闩只消音 running 卡，不吞完成致意——done 是致敬不是 running 复活
+    const d = decideTaskCard({
+      busyRows: [],
+      dismissedSid: "s1",
+      bubbleVisible: false,
+      completion: COMPLETION,
+      now: 2000 - 1,
+    });
+    expect(d.visible).toBe(true);
+    expect(d.mode).toBe("done");
+    // 回合已结束（busy 空）→ 闩顺带清除，同会话下回合重新浮现
+    expect(d.clearDismissal).toBe(true);
+  });
 });
