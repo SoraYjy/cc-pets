@@ -31,6 +31,12 @@ import {
   shouldWriteFrame,
   type AnimationDef,
 } from "./sprite";
+import {
+  decideTaskCard,
+  DONE_HOLD_MS,
+  type ActiveCompletion,
+  type TaskCardSession,
+} from "./taskcard-state";
 
 const PET_BASE = "/pet";
 const CELL_W = 192;
@@ -64,6 +70,41 @@ const CHAT_GAP_PX = 8; // clearance between pet and bubble
 const SESSIONS_LABEL = "sessions";
 const SESSIONS_WIDTH = 320;
 const SESSIONS_HEIGHT = 380;
+
+// ===== 任务浮窗（2026-11 task-card round）=====
+//
+// 独立透明置顶窗（label "taskcard"），锚定/生命周期照抄气泡窗模式。职责
+// 切分：pet 窗持状态机（taskcard-state.ts 纯函数 + 本区状态）做裁决，经
+// `task-card-update` 下发决策；卡片窗纯执行（渲染/自量高/setSize/show-
+// hide 动画），× 只回执 `task-card-dismissed` 不自行隐藏——状态单向。
+// 窗 lazy 创建：首个可见决策前不存在（启动不凭空建空窗）。
+const TASK_CARD_LABEL = "taskcard";
+const CARD_WIDTH = 300;
+const CARD_INITIAL_HEIGHT = 120;
+
+// wire shape 与 taskcard.ts 各自声明副本（沿 chat-event 先例）。
+interface TaskCardUpdatePayload {
+  visible: boolean;
+  mode: "running" | "done";
+  sid: string | null;
+  project: string | null;
+  activity: string | null;
+}
+
+interface TaskCardDismissedPayload {
+  sid: string | null;
+}
+
+interface TaskCardHeightPayload {
+  height: number;
+}
+
+let taskCardWin: WebviewWindow | null = null;
+let taskCardCreateInFlight = false; // 轻量防线：创建竞态（沿 sessions，无 spawn 耦合）
+let taskCardDismissedSid: string | null = null; // × 闩（sid 键，回合结束清）
+let taskCardCompletion: ActiveCompletion | null = null; // 「✓ 完成」保持态
+let taskCardHeight = CARD_INITIAL_HEIGHT; // 卡片页回报的当前内容高度（锚定用）
+let taskCardShowing = false; // pet 侧可见性镜像（dragTick 跟随用）
 
 // Light-dismiss (acceptance round 5): both close paths — the bubble's own
 // blur-close and the pet's toggle-close — stamp chatClosedAt; a pet click
@@ -448,6 +489,7 @@ function setupListeners(): void {
   // 并同步命中映射（alphaAt 读同一 petZoom）。
   void listen<{ zoom: number }>("pet-zoom-changed", (e) => {
     applyPetZoom(clampPetZoom(e.payload.zoom));
+    void taskCardTick(); // headTop 随缩放变 → 卡片锚点重算
   });
 
   void listen<TurnCompletePayload>("turn-complete", (e) => {
@@ -458,6 +500,14 @@ function setupListeners(): void {
       `turn-complete received: sid=${e.payload.sessionId} summary=${e.payload.summary}`,
     );
     playAnimation("done");
+    // 任务浮窗：完成翻转——卡片翻「✓ 完成 + 项目名」保持 DONE_HOLD_MS
+    // 后由判定自然失效（busy 已空 → 淡出）。系统通知链路保持不变。
+    taskCardCompletion = {
+      sid: e.payload.sessionId,
+      project: projectOf(e.payload.cwd),
+      expiresAt: Date.now() + DONE_HOLD_MS,
+    };
+    void taskCardTick();
     const project = projectOf(e.payload.cwd);
     const dur = formatDuration(e.payload.durationMs);
     const ctx = dur ? `${project}（${dur}）` : project;
@@ -529,6 +579,20 @@ function setupListeners(): void {
   // 渲染是 sessions 窗自己的事；本窗监听仅为新开面板补发数据。
   void listen<SessionsSnapshotPayload>("sessions-snapshot", (e) => {
     latestSessions = e.payload;
+    void taskCardTick(); // 任务浮窗决策 tick（busy 转变 / 活动更新）
+  });
+
+  // 任务浮窗回执两则：× 关闭 → 盖 sid 闩并重新裁决（本回合静音，回合结束
+  // 由判定清闩）；高度回报 → 记账 + 可见时重锚定（高度变 → 锚点变）。
+  void listen<TaskCardDismissedPayload>("task-card-dismissed", (e) => {
+    taskCardDismissedSid = e.payload.sid;
+    void taskCardTick();
+  });
+  void listen<TaskCardHeightPayload>("task-card-height", (e) => {
+    taskCardHeight = e.payload.height;
+    if (taskCardShowing && taskCardWin) {
+      void placeWindowNearPet(taskCardWin, CARD_WIDTH, taskCardHeight, TASK_CARD_LABEL);
+    }
   });
 
   // v1.2 Task 3: pet 窗聚焦 = 应用被激活（点通知 / Cmd-Tab 切回 / Dock 点击
@@ -820,6 +884,103 @@ async function placeWindowNearPet(
     .catch((err: unknown) => showDebug(`${label} reposition failed: ${errorText(err)}`));
 }
 
+// ===== 任务浮窗编排 =====
+
+// 气泡可见性探测（卡片让位依据）：任何异常按不可见——fail-quiet，宁可不
+// 藏也不把卡片错误压下去。
+async function chatBubbleVisible(): Promise<boolean> {
+  try {
+    const chat = await WebviewWindow.getByLabel(CHAT_LABEL);
+    if (!chat) return false;
+    return await chat.isVisible();
+  } catch {
+    return false;
+  }
+}
+
+// 决策 tick：调用点 = sessions-snapshot（2s）/ turn-complete / ×回执 /
+// 点猫（气泡开关后即时让位或回归）/ 缩放变化（headTop 变）。判定本体在
+// taskcard-state.ts（纯函数，回归钉在那层），这里只做编排：取数 → 裁决
+// → 惰性建窗 → 下发 → 锚定。
+async function taskCardTick(): Promise<void> {
+  const busyRows: TaskCardSession[] = (latestSessions?.sessions ?? [])
+    .filter((s) => s.status === "working")
+    .map((s) => ({ sessionId: s.sessionId, updatedAtMs: s.updatedAtMs, activity: s.activity }));
+  const decision = decideTaskCard({
+    busyRows,
+    dismissedSid: taskCardDismissedSid,
+    bubbleVisible: await chatBubbleVisible(),
+    completion: taskCardCompletion,
+    now: Date.now(),
+  });
+  if (decision.clearDismissal) taskCardDismissedSid = null;
+  taskCardShowing = decision.visible;
+
+  // 惰性：不可见且窗未建 → 整个跳过（启动不凭空建空窗；窗已建则仍要
+  // 下发 visible false 让卡片退场）。
+  if (!decision.visible && taskCardWin === null) return;
+
+  const card = await ensureTaskCardWindow();
+  if (card === null) return; // 创建竞态/失败：下个 tick 重试
+
+  void emit("task-card-update", {
+    visible: decision.visible,
+    mode: decision.mode,
+    sid: decision.sid,
+    project: decision.project,
+    activity: decision.activity,
+  } satisfies TaskCardUpdatePayload).catch((err: unknown) =>
+    showDebug(`task-card-update emit failed: ${errorText(err)}`),
+  );
+
+  if (decision.visible) {
+    await placeWindowNearPet(card, CARD_WIDTH, taskCardHeight, TASK_CARD_LABEL);
+    reassertPetOnTop(); // pet 必须压住卡片（alwaysOnTop 窗按创建序堆叠，同气泡）
+  }
+}
+
+// 卡片窗 lazy 创建：getByLabel 命中直接用；未建且无 in-flight 才创建——
+// visible:false 起（首帧等 pet 的 update 揭幕，避免白卡闪现），created
+// 回调 fresh push 当前决策（新页面 listen 往往尚未注册，首批事件会丢，
+// 沿 emitChatHistory 先例）。
+async function ensureTaskCardWindow(): Promise<WebviewWindow | null> {
+  try {
+    const existing = await WebviewWindow.getByLabel(TASK_CARD_LABEL);
+    if (existing) return existing;
+  } catch (err) {
+    showDebug(`taskcard getByLabel failed: ${errorText(err)}`);
+  }
+  if (taskCardCreateInFlight) return null; // 上一发未落：本轮跳过，下个 tick 再试
+  taskCardCreateInFlight = true;
+  const { x, y } = await positionNearPet(CARD_WIDTH, CARD_INITIAL_HEIGHT);
+  const card = new WebviewWindow(TASK_CARD_LABEL, {
+    url: "taskcard.html",
+    x,
+    y,
+    width: CARD_WIDTH,
+    height: CARD_INITIAL_HEIGHT,
+    decorations: false,
+    transparent: true,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: false,
+    visibleOnAllWorkspaces: true,
+    acceptFirstMouse: true,
+    visible: false,
+  });
+  void card.once("tauri://created", () => {
+    taskCardCreateInFlight = false;
+    debug("task card window created", 5000);
+    reassertPetOnTop();
+    void taskCardTick(); // fresh push
+  });
+  void card.once("tauri://error", (e) => {
+    taskCardCreateInFlight = false;
+    showDebug(`taskcard window error: ${errorText(e.payload)}`);
+  });
+  return card;
+}
+
 async function openChatWindow(): Promise<void> {
   debug("opening chat window…");
 
@@ -928,6 +1089,7 @@ async function onClickPet(): Promise<void> {
       await existing
         .hide()
         .catch((err: unknown) => showDebug(`chat hide failed: ${errorText(err)}`));
+      void taskCardTick(); // 气泡收起 → 卡片若仍 busy 即时回归
       return;
     }
     if (Date.now() - chatClosedAt < CHAT_REOPEN_GRACE_MS) {
@@ -949,6 +1111,7 @@ async function onClickPet(): Promise<void> {
       .setFocus()
       .catch((err: unknown) => showDebug(`chat setFocus failed: ${errorText(err)}`));
     reassertPetOnTop();
+    void taskCardTick(); // 气泡升起 → 卡片即时让位
     return;
   }
   if (Date.now() - chatClosedAt < CHAT_REOPEN_GRACE_MS) {
@@ -959,6 +1122,7 @@ async function onClickPet(): Promise<void> {
   openChatWindowSerialized().catch((err: unknown) =>
     showDebug(`openChatWindow failed: ${errorText(err)}`),
   );
+  void taskCardTick(); // 气泡创建中 → 卡片先让位（创建完成后 fresh push 亦会裁决）
   // spawn_chat resolves with the child pid (chat.rs: Ok(pid.to_string())).
   invoke<string>("spawn_chat")
     .then((pid) => debug(`spawn_chat ok: ${pid}`, 5000))
@@ -1288,6 +1452,13 @@ function dragTick(): void {
         const rounded = roundPhysical({ x: target.x, y: split.winY });
         await getCurrentWindow().setPosition(new PhysicalPosition(rounded.x, rounded.y));
         dragLastApplied = rounded; // 落账在成功之后：reject 不记，瞬态失败不丢帧
+        // 任务浮窗跟随：猫动卡片动（复用既有锚定探测，含侧翻钳制）。
+        // 仅在位置实变帧执行（帧去重之上），失败不打断拖拽帧。
+        if (taskCardShowing && taskCardWin) {
+          await placeWindowNearPet(taskCardWin, CARD_WIDTH, taskCardHeight, TASK_CARD_LABEL).catch(
+            (err: unknown) => debug(`taskcard drag-follow failed: ${errorText(err)}`),
+          );
+        }
         if (shiftChanged) {
           elemYShift = split.shift;
           applySpriteShift(); // 精灵窗内上滑/复位（命中映射 alphaAt 读同一偏移）
