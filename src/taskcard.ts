@@ -33,7 +33,7 @@ interface TaskCardUpdatePayload {
 
 const CARD_WIDTH = 300;
 const LEAVE_MS = 150; // 与 taskcard.css .leaving 的 transition 同步
-const DECK_STEP_PX = 5; // 牌堆深度阶梯：下层卡顶缘比上层多沉 5px（底缘露边提示层数）
+const DECK_STEP_PX = 16; // 牌堆深度阶梯：下层卡比上层多沉 16px——底边条清晰可见，一摞卡片的感觉（Sora 指定：不完全遮挡）
 const HOT_POLL_MS = 120; // 光标轮询周期（× 点亮用，见下）
 
 const stackEl = document.getElementById("task-stack") as HTMLElement;
