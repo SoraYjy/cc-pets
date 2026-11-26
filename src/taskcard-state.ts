@@ -2,21 +2,22 @@
 //!
 //! pet 窗在每个 sessions-snapshot tick / turn-complete / ×关闭回执时调用
 //! [`decideTaskCard`]，把决策经 `task-card-update` 事件下发给卡片窗（窗的
-//! show/hide/setSize/动画归卡片窗页面执行，pet 只裁决）。判定顺序：
+//! show/hide/setSize/动画归卡片窗页面执行，pet 只裁决）。
 //!
-//! ⓪ 气泡让位——running 与 done 一律隐藏（无模式例外）；
-//! ① 「✓ 完成」翻转在保持期内（now < expiresAt）压过一切 busy；但 × 闩
-//!    命中（dismissedSid === completion.sid）时静音——终审裁决（I2）：规
-//!    格反目标「× 后必须安静到下回合」覆盖完成致意。闩的清除在 pet 窗的
-//!    turn-complete 处理里（同 sid 回合结束即清，下回合恢复）；
-//! ② 最近活跃的 busy 行（updatedAtMs 最大者）→ running 卡，× 闩命中则
-//!    本回合安静；
-//! ③ 其余隐藏。
+//! **堆叠语义（Sora 指定，2026-11-27）**：全部 busy 会话各出一张卡，按
+//! updatedAtMs 降序——后来的在上面；每张可单独 × 关闭。完成翻转（保持期
+//! 内）是最新发生的事，占堆叠顶位。判定顺序：
 //!
-//! × 闩的生命周期：sid 键控，**清除只发生在 pet 窗 turn-complete 处理**
-//! （被 × 会话的回合结束 → 清闩，本回合致意静音、下回合恢复）。不在
-//! tick 里按「离开 busy」清——首尾相接的回合快照里 sid 从不离开 busy，
-//! tick 清会把「下回合回来」变「下回合静音」（终审 Minor 2 即此坑）。
+//! ⓪ 气泡让位——整叠隐藏（无模式例外）；
+//! ① 「✓ 完成」翻转在保持期内（now < expiresAt）占顶；× 闩命中（该 sid
+//!    在 dismissSids 里）时静音——终审裁决：规格反目标「× 后必须安静到
+//!    下回合」覆盖完成致意。闩清除在 pet 窗 turn-complete 处理（按 sid）；
+//! ② 全部 busy 行按最近活跃降序出 running 卡，被 × 的 sid 不出；
+//! ③ 其余隐藏（entries 空）。
+//!
+//! × 闩的生命周期：sid 集合键控，**清除只发生在 pet 窗 turn-complete 处
+//! 理**（该会话回合结束 → 清除，下回合恢复）。不在 tick 里按「离开
+//! busy」清——首尾相接的回合快照里 sid 从不离开 busy，会把下回合也静音。
 
 import { projectOf } from "./format";
 
@@ -42,70 +43,64 @@ export interface ActiveCompletion {
 }
 
 export interface TaskCardInputs {
-  /** 全量会话行，乱序传入；busy 过滤在本函数内（字面量才钉得住）。 */
+  /** 全量会话行，乱序传入；busy 过滤 + 排序在本函数内（字面量才钉得住）。 */
   rows: TaskCardSession[];
-  /** × 闩（本回合被关掉的 sid），无则 null。 */
-  dismissedSid: string | null;
-  /** 聊天气泡可见 → 卡片让位。 */
+  /** × 闩集合（本回合被关掉的 sid 们），空即无。 */
+  dismissedSids: string[];
+  /** 聊天气泡可见 → 整叠让位。 */
   bubbleVisible: boolean;
   completion: ActiveCompletion | null;
   /** epoch ms（调用方注入，保持纯函数可测）。 */
   now: number;
 }
 
-export interface TaskCardDecision {
-  visible: boolean;
+/** 堆叠里的一张卡。entries[0] 渲染在最上（最新）。 */
+export interface TaskCardEntry {
+  sid: string;
   mode: "running" | "done";
-  sid: string | null;
   project: string | null;
   activity: string | null;
 }
 
-export function decideTaskCard(inputs: TaskCardInputs): TaskCardDecision {
-  const { rows, dismissedSid, bubbleVisible, completion, now } = inputs;
+export interface TaskCardDecision {
+  visible: boolean;
+  entries: TaskCardEntry[];
+}
 
-  const hidden: TaskCardDecision = {
-    visible: false,
-    mode: "running",
-    sid: null,
-    project: null,
-    activity: null,
-  };
+export function decideTaskCard(inputs: TaskCardInputs): TaskCardDecision {
+  const { rows, dismissedSids, bubbleVisible, completion, now } = inputs;
 
   // ⓪ 气泡让位（无模式例外）
-  if (bubbleVisible) return hidden;
+  if (bubbleVisible) return { visible: false, entries: [] };
 
-  // ① 完成翻转保持期内最高优先；被 × 会话的致意一并静音（规格反目标）
+  const entries: TaskCardEntry[] = [];
+
+  // ① 完成翻转保持期内占顶；被 × 会话的致意一并静音（规格反目标）
   if (
     completion !== null &&
     now < completion.expiresAt &&
-    dismissedSid !== completion.sid
+    !dismissedSids.includes(completion.sid)
   ) {
-    return {
-      visible: true,
-      mode: "done",
+    entries.push({
       sid: completion.sid,
+      mode: "done",
       project: completion.project,
       activity: null,
-    };
+    });
   }
 
-  // ② 最近活跃的 busy 行 → running 卡（× 闩命中则本回合安静）
-  let target: TaskCardSession | null = null;
-  for (const r of rows) {
-    if (r.status !== "busy") continue;
-    if (target === null || r.updatedAtMs > target.updatedAtMs) target = r;
-  }
-  if (target !== null && dismissedSid !== target.sessionId) {
-    return {
-      visible: true,
+  // ② busy 行按最近活跃降序出卡（后来的在上面），被 × 的 sid 不出
+  const busy = rows
+    .filter((r) => r.status === "busy" && !dismissedSids.includes(r.sessionId))
+    .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  for (const t of busy) {
+    entries.push({
+      sid: t.sessionId,
       mode: "running",
-      sid: target.sessionId,
-      project: projectOf(target.cwd),
-      activity: target.activity,
-    };
+      project: projectOf(t.cwd),
+      activity: t.activity,
+    });
   }
 
-  // ③ 其余隐藏
-  return hidden;
+  return { visible: entries.length > 0, entries };
 }

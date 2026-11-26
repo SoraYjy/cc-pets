@@ -82,12 +82,17 @@ const CARD_WIDTH = 300;
 const CARD_INITIAL_HEIGHT = 120;
 
 // wire shape 与 taskcard.ts 各自声明副本（沿 chat-event 先例）。
-interface TaskCardUpdatePayload {
-  visible: boolean;
+// 堆叠语义（Sora 指定）：entries[0] 渲染在最上（最新），每张单独可关。
+interface TaskCardEntryPayload {
+  sid: string;
   mode: "running" | "done";
-  sid: string | null;
   project: string | null;
   activity: string | null;
+}
+
+interface TaskCardUpdatePayload {
+  visible: boolean;
+  entries: TaskCardEntryPayload[];
 }
 
 interface TaskCardDismissedPayload {
@@ -100,7 +105,7 @@ interface TaskCardHeightPayload {
 
 let taskCardWin: WebviewWindow | null = null;
 let taskCardCreateInFlight = false; // 轻量防线：创建竞态（沿 sessions，无 spawn 耦合）
-let taskCardDismissedSid: string | null = null; // × 闩（sid 键，回合结束清）
+const taskCardDismissedSids = new Set<string>(); // × 闩集合（sid 键，各自回合结束清）
 let taskCardCompletion: ActiveCompletion | null = null; // 「✓ 完成」保持态
 let taskCardHeight = CARD_INITIAL_HEIGHT; // 卡片页回报的当前内容高度（锚定用）
 let taskCardShowing = false; // pet 侧可见性镜像（dragTick 跟随用）
@@ -510,7 +515,7 @@ function setupListeners(): void {
     // 下回合」），闩在此清——下回合恢复浮现。闩不在 tick 里按「离开
     // busy」清：首尾相接的回合快照中 sid 从不离开 busy，会把下回合也
     // 静音（终审 Minor 2 即此坑）。
-    if (taskCardDismissedSid === e.payload.sessionId) taskCardDismissedSid = null;
+    taskCardDismissedSids.delete(e.payload.sessionId);
     void taskCardTick();
     const project = projectOf(e.payload.cwd);
     const dur = formatDuration(e.payload.durationMs);
@@ -589,12 +594,13 @@ function setupListeners(): void {
   // 任务浮窗回执两则：× 关闭 → 盖 sid 闩并重新裁决（本回合静音，回合结束
   // 由判定清闩）；高度回报 → 记账 + 可见时重锚定（高度变 → 锚点变）。
   void listen<TaskCardDismissedPayload>("task-card-dismissed", (e) => {
+    if (e.payload.sid === null) return;
     if (taskCardCompletion !== null && taskCardCompletion.sid === e.payload.sid) {
       // done 卡上的 ×：清保持态立即收场，不盖回合闩——回合已结束，闩只
       // 会错杀下回合（终审 I2 附带缺陷：done 卡 × 最长 4 秒无响应）
       taskCardCompletion = null;
     } else {
-      taskCardDismissedSid = e.payload.sid; // running 卡上的 ×：本回合静音
+      taskCardDismissedSids.add(e.payload.sid); // running 卡上的 ×：本回合静音
     }
     void taskCardTick();
   });
@@ -918,7 +924,7 @@ async function taskCardTick(): Promise<void> {
     // 注册表 status 原样值是 "busy"——"working" 是 session-status 事件的
     // 字段名，不是行值）
     rows: latestSessions?.sessions ?? [],
-    dismissedSid: taskCardDismissedSid,
+    dismissedSids: [...taskCardDismissedSids],
     bubbleVisible: await chatBubbleVisible(),
     completion: taskCardCompletion,
     now: Date.now(),
@@ -934,10 +940,7 @@ async function taskCardTick(): Promise<void> {
 
   void emit("task-card-update", {
     visible: decision.visible,
-    mode: decision.mode,
-    sid: decision.sid,
-    project: decision.project,
-    activity: decision.activity,
+    entries: decision.entries,
   } satisfies TaskCardUpdatePayload).catch((err: unknown) =>
     showDebug(`task-card-update emit failed: ${errorText(err)}`),
   );
