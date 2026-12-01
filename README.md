@@ -2,7 +2,7 @@
 
 Claude Code 桌面小助手：一个卡通形象常驻桌面（默认是一只小猫，可换肤），实时反映本机 Claude Code 会话状态——干活时切 working 动画，跑完弹系统通知带结果摘要；点一下它，直接和自己 spawn 的 Claude Code 会话流式对话。
 
-当前仅支持 macOS（开发与测试平台，其它系统未实测）。
+当前支持 **macOS 13+ · Apple Silicon**（开发与实测平台；Intel 暂不提供成品包，可自行编译）。
 
 ## 功能
 
@@ -16,13 +16,15 @@ Claude Code 桌面小助手：一个卡通形象常驻桌面（默认是一只�
 
 ## Quick Start
 
-前置：node ≥ 20、Rust（含 cargo）。
+前置：node ≥ 20、Rust（含 cargo）。**使用前提**：本机已安装并运行过 Claude Code（存在其数据目录）；封装变体用户需已登录对应托管入口。
 
 ```bash
 npm install
 npm run tauri dev     # 开发运行
 npm run tauri build   # 打包 → src-tauri/target/release/bundle/macos/cc-pets.app
 ```
+
+**安装成品**：双击 `cc-pets.app` 即可。首次打开若提示「无法验证开发者」（个人开发者，未做公证）：**系统设置 → 隐私与安全性 → 仍要打开**，信任一次后不再提示。
 
 基本操作：
 
@@ -31,11 +33,11 @@ npm run tauri build   # 打包 → src-tauri/target/release/bundle/macos/cc-pets
 - **菜单栏 cc-pets**：设置…（⌘,）、退出——macOS 菜单栏仅在本应用激活时可见，先点一下助手再点菜单
 - **拖动助手**：摆放到桌面任意位置，顶部可贴到菜单栏下缘
 
-设置存于 `~/.cc-pets/settings.json`，调试日志在 `~/Library/Logs/cc-pets/debug.log`。
+设置存于 `~/.cc-pets/settings.json`（外观类也可在设置窗口改），调试日志在 `~/Library/Logs/cc-pets/debug.log`。
 
 ## 接入其它封装版 Claude Code（可选）
 
-如果你的 Claude Code 是封装变体（自有数据目录、经自有托管入口启动，数据格式与原生同构），在 `~/.cc-pets/settings.json` 里加两个可选字段即可接入；都不配即为原生 Claude Code：
+如果你的 Claude Code 是封装变体（自有数据目录、经自有托管入口启动，数据格式与原生同构），**设置窗口 → 「封装版数据目录 / 聊天启动命令」两栏**填入即可（目录改动重启应用生效，启动命令下次打开聊天生效）；也可手编 `~/.cc-pets/settings.json` 加同样的两个可选字段。都不配即为原生 Claude Code：
 
 ```json
 {
@@ -48,6 +50,13 @@ npm run tauri build   # 打包 → src-tauri/target/release/bundle/macos/cc-pets
 - **`claudeChatLauncher`**：聊天气泡的启动命令（程序名 + 空格分隔参数）。程序名按 PATH → `~/.local/bin` → `~/.claude/local` → `/opt/homebrew/bin` → `/usr/local/bin` 顺序查找，命中即以绝对路径启动（从 /Applications 双击启动的 app 只有系统默认 PATH，用户级安装目录靠兜底覆盖）；也可直接写绝对路径。找不到时气泡里会显示「聊天启动失败」及原因
 
 未配置 launcher 时聊天用原生 `claude`，按同样的目录顺序查找。
+
+## 数据与隐私
+
+- cc-pets 只**在本地**读取 Claude Code 数据目录（sessions/projects/transcript 的文件尾部），用途仅限：状态联动、会话面板、完成通知与活动展示
+- 聊天经本机的 `claude`（或你配置的启动器）进程进行，与你在终端使用 Claude Code 同级
+- 所有持久化都在本机：设置在 `~/.cc-pets/settings.json`、日志在 `~/Library/Logs/cc-pets/debug.log`
+- 应用自身不发起任何网络请求——无遥测、无埋点、无自动更新检查
 
 ## 文档
 
