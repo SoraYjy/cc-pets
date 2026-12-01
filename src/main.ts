@@ -94,6 +94,7 @@ interface TaskCardEntryPayload {
 interface TaskCardUpdatePayload {
   visible: boolean;
   entries: TaskCardEntryPayload[];
+  collapsed: boolean;
 }
 
 interface TaskCardDismissedPayload {
@@ -110,6 +111,7 @@ const taskCardDismissedSids = new Set<string>(); // × 闩集合（sid 键，各
 let taskCardCompletion: ActiveCompletion | null = null; // 「✓ 完成」保持态
 let taskCardHeight = CARD_INITIAL_HEIGHT; // 卡片页回报的当前内容高度（锚定用）
 let taskCardShowing = false; // pet 侧可见性镜像（dragTick 跟随用）
+let taskCardCollapsed = false; // 收起态（Sora 指定的 Codex 交互，应用生命周期内保持）
 
 // Light-dismiss (acceptance round 5): both close paths — the bubble's own
 // blur-close and the pet's toggle-close — stamp chatClosedAt; a pet click
@@ -611,6 +613,11 @@ function setupListeners(): void {
       void placeWindowNearPet(taskCardWin, CARD_WIDTH, taskCardHeight, TASK_CARD_LABEL);
     }
   });
+  // 圆钮回执（v2.0 收起/展开，Codex 同款）：翻转裁决，tick 下发新态
+  void listen("task-card-toggle", () => {
+    taskCardCollapsed = !taskCardCollapsed;
+    void taskCardTick();
+  });
 
   // v1.2 Task 3: pet 窗聚焦 = 应用被激活（点通知 / Cmd-Tab 切回 / Dock 点击
   // 都走这里）——启发式把「60s 内有未消费的通知」当成弹气泡的许可。
@@ -928,6 +935,7 @@ async function taskCardTick(): Promise<void> {
   void emit("task-card-update", {
     visible: decision.visible,
     entries: decision.entries,
+    collapsed: taskCardCollapsed,
   } satisfies TaskCardUpdatePayload).catch((err: unknown) =>
     showDebug(`task-card-update emit failed: ${errorText(err)}`),
   );
