@@ -31,20 +31,50 @@ export interface PlacementInput {
   height: number;
   /** 与助手的间距（气泡/卡片同款 8px）。 */
   gap: number;
+  /** 任务卡专用（v2.0 收起圆钮）：底边恒钉 headTop − gap，头顶空间不足
+   * 时 y_top 越过 workArea（顶条藏进菜单栏后方）而不下压窗口——圆钮（窗
+   * 口底缘）永远贴着助手；连一张卡都放不下才侧翻。纵向上限仍为屏顶（超
+   * 出部分被 OS 裁掉，调用方按 availH 裁内容）。气泡/面板不带此位：既有
+   * 「下压凑钳制」行为逐行不变。 */
+  pinBottom?: boolean;
 }
 
 export interface Placement {
   x?: number;
   y?: number;
+  /** pinBottom 时返回：所选分支的纵向可用空间（逻辑 px）——调用方据此
+   * 裁牌堆内容（放得下几张出几张）。未启用 pinBottom / 无 monitor 时缺省。 */
+  availH?: number;
 }
 
 export function computePlacement(input: PlacementInput): Placement {
-  const { mon, pet, headTop, width, height, gap } = input;
+  const { mon, pet, headTop, width, height, gap, pinBottom } = input;
   let x: number | undefined;
   let y: number | undefined;
+  let availH: number | undefined;
   x = Math.round(pet.x + (pet.w - width) / 2);
   y = Math.round(headTop - gap - height);
   if (mon) {
+    if (pinBottom) {
+      // 任务卡模式：底边恒钉 headTop − gap。上方还有一点空间（headTop−gap
+      // > 屏顶）→ y_top 允许为负（牌堆顶端被屏幕裁掉——无边框窗悬挂屏顶
+      // 与宠物窗拖拽同款，v1.3 已实证），绝不下压窗口；上方完全没有空间
+      // （zoom 1.5 贴屏顶，头线=屏顶）→ 侧翻，纵列以屏底兜底。
+      const avail = headTop - gap;
+      if (avail > mon.y) {
+        y = Math.round(headTop - gap - height); // 不钳：负 y = 顶部溢出被裁
+        availH = avail;
+      } else {
+        x = Math.round(pet.x + pet.w + gap);
+        if (x + width > mon.x + mon.w) {
+          x = Math.round(pet.x - width - gap);
+        }
+        y = Math.min(Math.max(Math.round(headTop), mon.workAreaTop), mon.y + mon.h - height);
+        availH = mon.y + mon.h - y - gap;
+      }
+      x = Math.min(Math.max(x, mon.x), mon.x + mon.w - width);
+      return { x, y, availH };
+    }
     if (y < mon.y) {
       // 顶部无头部空间 → 右侧回退（top 贴头线）；右溢出 → 左侧回退
       x = Math.round(pet.x + pet.w + gap);
