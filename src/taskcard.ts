@@ -32,6 +32,9 @@ interface TaskCardUpdatePayload {
   visible: boolean;
   entries: TaskCardEntryPayload[];
   collapsed: boolean;
+  /** 牌堆展示高度上限（逻辑 px；null = 无上限）。放不下的旧卡不渲染，
+   * 圆钮活跃数仍报全量——Codex 同款：徽标计数 >= 可见卡数。 */
+  maxDeckHeight: number | null;
 }
 
 const CARD_WIDTH = 300;
@@ -190,12 +193,14 @@ function render(p: TaskCardUpdatePayload): void {
   countEl.textContent = String(activeCount);
   countEl.hidden = !pageCollapsed;
 
-  // keyed 重建 + 牌堆布局（收起时也照常更新——展开时内容已是最新）
+  // keyed 重建 + 牌堆布局（收起时也照常更新——展开时内容已是最新）。
+  // maxDeckHeight 有值时**只渲染放得下的最新几张**（放不下的旧卡不挂载，
+  // 圆钮活跃数照报全量——Codex 同款：徽标计数 ≥ 可见卡数）。
   const seen = new Set<string>();
   const frag = document.createDocumentFragment();
-  const n = p.entries.length;
-  let maxCardH = 0;
-  for (const [i, entry] of p.entries.entries()) {
+  const cap = p.maxDeckHeight;
+  const pending: Array<{ el: HTMLElement; entry: TaskCardEntryPayload }> = [];
+  for (const entry of p.entries) {
     seen.add(entry.sid);
     let el = cardEls.get(entry.sid);
     if (el === undefined) {
@@ -211,10 +216,31 @@ function render(p: TaskCardUpdatePayload): void {
     } else {
       applyEntry(el, entry);
     }
-    el.style.zIndex = String(n - i);
-    el.style.top = `${i * DECK_STEP_PX}px`;
-    frag.appendChild(el);
+    pending.push({ el, entry });
   }
+  // 挂临时容器量高（未挂载元素 offsetHeight 为 0——终审 C1 同源约束；
+  // 宽度对齐牌堆内容盒 268 = 300 − wrap 左右 margin 16×2）
+  const measureHost = document.createElement("div");
+  measureHost.style.cssText =
+    "position:absolute;left:-9999px;top:0;width:268px;visibility:hidden;";
+  for (const { el } of pending) measureHost.appendChild(el);
+  stackEl.appendChild(measureHost);
+  let usedH = 0;
+  let kept = 0;
+  let maxKeptCardH = 0;
+  for (const { el } of pending) {
+    const step = kept > 0 ? DECK_STEP_PX : 0;
+    if (cap !== null && usedH + el.offsetHeight + step > cap) {
+      continue; // 放不下：本卡及其后的旧卡全部不展示
+    }
+    usedH += el.offsetHeight + step;
+    el.style.zIndex = String(p.entries.length - kept);
+    el.style.top = `${kept * DECK_STEP_PX}px`;
+    frag.appendChild(el);
+    maxKeptCardH = Math.max(maxKeptCardH, el.offsetHeight);
+    kept += 1;
+  }
+  measureHost.remove();
   for (const [sid, el] of cardEls) {
     if (!seen.has(sid)) {
       el.remove();
@@ -222,10 +248,6 @@ function render(p: TaskCardUpdatePayload): void {
     }
   }
   stackEl.replaceChildren(frag);
-  for (const sid of seen) {
-    const el = cardEls.get(sid);
-    if (el) maxCardH = Math.max(maxCardH, el.offsetHeight);
-  }
 
   if (leaveTimer !== null) {
     window.clearTimeout(leaveTimer);
@@ -238,8 +260,8 @@ function render(p: TaskCardUpdatePayload): void {
   if (wasHidden) wrapEl.classList.add("enter");
 
   // 牌堆高度：收起态压 0（css .collapsed 过渡到 0 + 淡出），展开态为
-  // 最高卡 + 深度阶梯（绝对定位子元素不撑父容器，须显式）
-  const deckH = maxCardH + Math.max(0, n - 1) * DECK_STEP_PX;
+  // 最高保留卡 + 深度阶梯（绝对定位子元素不撑父容器，须显式）
+  const deckH = maxKeptCardH + Math.max(0, kept - 1) * DECK_STEP_PX;
   stackEl.style.height = pageCollapsed ? "0px" : `${deckH}px`;
 
   // 窗口高度（透明窗：只对可见内容负责；macOS setSize 保持底边不动 +

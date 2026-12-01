@@ -15,13 +15,14 @@ body {
   min-height: 100vh;
 }
 
-/* 容器四周留 16px 呼吸位：box-shadow 需要窗口内的绘制空间，贴满窗口会
-   被窗沿裁掉（终审 M5）；宽高由脚本量 margin-box 后 setSize。 */
+/* 容器呼吸位：左右/顶部 16px 给 box-shadow，底部 6px——圆钮要贴紧助手
+   （Sora 反馈轮：圆钮在对话框与助手之间，不许离头线远）；高由脚本量
+   margin-box 后 setSize。 */
 #task-wrap {
   display: flex;
   flex-direction: column;
   align-items: center;
-  margin: 16px;
+  margin: 16px 16px 6px;
   /* transition 放基类（摘类才有动画）；.enter 只定义起点 */
   transition: opacity 200ms ease-out, transform 200ms ease-out;
 }

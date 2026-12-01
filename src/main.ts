@@ -95,6 +95,9 @@ interface TaskCardUpdatePayload {
   visible: boolean;
   entries: TaskCardEntryPayload[];
   collapsed: boolean;
+  /** 牌堆展示高度上限（逻辑 px；null = 无上限，如显示器探测失败）。
+   * 放不下的旧卡不渲染，圆钮活跃数仍报全量。 */
+  maxDeckHeight: number | null;
 }
 
 interface TaskCardDismissedPayload {
@@ -610,7 +613,7 @@ function setupListeners(): void {
   void listen<TaskCardHeightPayload>("task-card-height", (e) => {
     taskCardHeight = e.payload.height;
     if (taskCardShowing && taskCardWin) {
-      void placeWindowNearPet(taskCardWin, CARD_WIDTH, taskCardHeight, TASK_CARD_LABEL);
+      void placeWindowNearPet(taskCardWin, CARD_WIDTH, taskCardHeight, TASK_CARD_LABEL, true);
     }
   });
   // 圆钮回执（v2.0 收起/展开，Codex 同款）：翻转裁决，tick 下发新态
@@ -814,7 +817,8 @@ function setupChatWindowListeners(): void {
 async function positionNearPet(
   width: number,
   height: number,
-): Promise<{ x?: number; y?: number }> {
+  pinBottom = false,
+): Promise<{ x?: number; y?: number; availH?: number }> {
   const petWin = getCurrentWindow();
   const [mon, petPos, petSize, probeSf] = await Promise.all([
     currentMonitor().catch((err: unknown) => {
@@ -853,7 +857,8 @@ async function positionNearPet(
   // reproduces the legacy window-top anchoring exactly.
   const headTop = petL.y + ELEM_Y + elemYShift + CELL_H * (1 - clampPetZoom(petZoom));
   // 放置算法本体在 placement.ts（纯函数 + 金测：正上→右→左回退、显示器
-  // 钳制、workArea 下界），此处只做探针取数与逻辑坐标换算。
+  // 钳制、workArea 下界、pinBottom 底边钉头线），此处只做探针取数与逻辑
+  // 坐标换算。
   return computePlacement({
     mon: mon
       ? {
@@ -869,6 +874,7 @@ async function positionNearPet(
     width,
     height,
     gap: CHAT_GAP_PX,
+    pinBottom,
   });
 }
 
@@ -883,15 +889,17 @@ async function placeWindowNearPet(
   width: number,
   height: number,
   label: string,
-): Promise<void> {
-  const { x, y } = await positionNearPet(width, height);
+  pinBottom = false,
+): Promise<number | undefined> {
+  const { x, y, availH } = await positionNearPet(width, height, pinBottom);
   if (x === undefined || y === undefined) {
     debug(`${label} reposition skipped (probe failed)`, 5000);
-    return;
+    return availH;
   }
   await win
     .setPosition(new LogicalPosition(x, y))
     .catch((err: unknown) => showDebug(`${label} reposition failed: ${errorText(err)}`));
+  return availH;
 }
 
 // ===== 任务浮窗编排 =====
@@ -932,18 +940,22 @@ async function taskCardTick(): Promise<void> {
   const card = await ensureTaskCardWindow();
   if (card === null) return; // 创建竞态/失败：下个 tick 重试
 
+  // 先放置拿纵向可用空间（pinBottom：圆钮恒钉头线 −8px，牌堆向上溢出由
+  // 卡片页按 maxDeckHeight 裁内容——Sora 反馈轮：圆钮不许被压到猫头上），
+  // 再单次下发决策 + 裁剪上限（不可见路径无需放置，null = 无上限）。
+  let availH: number | undefined;
+  if (decision.visible) {
+    availH = await placeWindowNearPet(card, CARD_WIDTH, taskCardHeight, TASK_CARD_LABEL, true);
+    reassertPetOnTop(); // pet 必须压住卡片（alwaysOnTop 窗按创建序堆叠，同气泡）
+  }
   void emit("task-card-update", {
     visible: decision.visible,
     entries: decision.entries,
     collapsed: taskCardCollapsed,
+    maxDeckHeight: availH === undefined ? null : Math.max(availH - 40, 60),
   } satisfies TaskCardUpdatePayload).catch((err: unknown) =>
     showDebug(`task-card-update emit failed: ${errorText(err)}`),
   );
-
-  if (decision.visible) {
-    await placeWindowNearPet(card, CARD_WIDTH, taskCardHeight, TASK_CARD_LABEL);
-    reassertPetOnTop(); // pet 必须压住卡片（alwaysOnTop 窗按创建序堆叠，同气泡）
-  }
 }
 
 // 卡片窗 lazy 创建：getByLabel 命中直接用；未建且无 in-flight 才创建——
@@ -964,7 +976,7 @@ async function ensureTaskCardWindow(): Promise<WebviewWindow | null> {
   }
   if (taskCardCreateInFlight) return null; // 上一发未落：本轮跳过，下个 tick 再试
   taskCardCreateInFlight = true;
-  const { x, y } = await positionNearPet(CARD_WIDTH, CARD_INITIAL_HEIGHT);
+  const { x, y } = await positionNearPet(CARD_WIDTH, CARD_INITIAL_HEIGHT, true);
   const card = new WebviewWindow(TASK_CARD_LABEL, {
     url: "taskcard.html",
     x,
@@ -1472,10 +1484,11 @@ function dragTick(): void {
         const rounded = roundPhysical({ x: target.x, y: split.winY });
         await getCurrentWindow().setPosition(new PhysicalPosition(rounded.x, rounded.y));
         dragLastApplied = rounded; // 落账在成功之后：reject 不记，瞬态失败不丢帧
-        // 任务浮窗跟随：猫动卡片动（复用既有锚定探测，含侧翻钳制）。
-        // 仅在位置实变帧执行（帧去重之上），失败不打断拖拽帧。
+        // 任务浮窗跟随：猫动卡片动（复用既有锚定探测，含侧翻钳制；
+        // pinBottom 保圆钮贴头线）。仅在位置实变帧执行（帧去重之上），
+        // 失败不打断拖拽帧。
         if (taskCardShowing && taskCardWin) {
-          await placeWindowNearPet(taskCardWin, CARD_WIDTH, taskCardHeight, TASK_CARD_LABEL).catch(
+          await placeWindowNearPet(taskCardWin, CARD_WIDTH, taskCardHeight, TASK_CARD_LABEL, true).catch(
             (err: unknown) => debug(`taskcard drag-follow failed: ${errorText(err)}`),
           );
         }

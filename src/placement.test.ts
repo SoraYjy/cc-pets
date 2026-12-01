@@ -89,4 +89,64 @@ describe("computePlacement", () => {
     expect(d.x).toBe(3300 - W - GAP);
     expect(d.y).toBe(104);
   });
+
+  // ---- pinBottom（任务卡专用：底边钉头线，纵向溢出裁内容而非压窗）----
+
+  it("test_pinned_bottom_bottom_edge_stays_above_head_even_when_top_under_menubar", () => {
+    // 核心语义：头顶空间不足时**不把窗口下压**——y_top 允许越过 workArea
+    // （顶条藏进菜单栏后方），底边恒 = headTop − gap，圆钮永远贴着助手
+    const d = computePlacement({
+      ...base({ x: 800, y: 0, w: 288 }, 104),
+      pinBottom: true,
+    });
+    expect(d.y).toBe(104 - GAP - H); // 104-8-120 = -24 < mon.y → 钳回 0
+    expect(d.x).toBe(800 + (288 - W) / 2);
+  });
+
+  it("test_pinned_bottom_returns_available_headroom", () => {
+    // availH = 头线 − 屏顶 − gap：调用方据此裁牌堆（放得下几张出几张）
+    const d = computePlacement({
+      ...base({ x: 800, y: 0, w: 288 }, 104),
+      pinBottom: true,
+    });
+    expect(d.availH).toBe(104 - GAP);
+  });
+
+  it("test_pinned_bottom_falls_to_side_when_even_one_card_cannot_fit", () => {
+    // 头线贴屏顶（zoom 1.5）：上方空间为零 → 右侧回退，y_top 贴头线钳进
+    // workArea 之下界由屏底兜（侧放纵向余量大，纵列够用）
+    const d = computePlacement({
+      ...base({ x: 40, y: 0, w: 288 }, 8),
+      pinBottom: true,
+    });
+    expect(d.x).toBe(40 + 288 + GAP);
+    expect(d.y).toBe(24); // workAreaTop
+    // 侧放的纵向可用 = 屏底 − y_top − gap
+    expect(d.availH).toBe(MON.h - 24 - GAP);
+  });
+
+  it("test_pinned_bottom_side_left_fallback_when_right_overflows", () => {
+    const d = computePlacement({
+      ...base({ x: 1600, y: 0, w: 288 }, 8),
+      pinBottom: true,
+    });
+    expect(d.x).toBe(1600 - W - GAP);
+    expect(d.y).toBe(24);
+  });
+
+  it("test_pinned_bottom_no_monitor_returns_ideal_no_avail", () => {
+    const d = computePlacement({
+      ...base({ x: 800, y: 400, w: 288 }, 504),
+      mon: null,
+      pinBottom: true,
+    });
+    expect(d.y).toBe(504 - GAP - H);
+    expect(d.availH).toBeUndefined();
+  });
+
+  it("test_unpinned_placement_has_no_avail_and_unchanged", () => {
+    // 兼容钉：气泡/面板的既有放置不带 availH（不裁内容）
+    const d = computePlacement(base({ x: 800, y: 400, w: 288 }, 504));
+    expect(d.availH).toBeUndefined();
+  });
 });
