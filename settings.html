@@ -40,6 +40,22 @@
             <span id="pet-zoom-value">1.00</span>
           </span>
         </label>
+        <!-- v2.0：封装版 Claude Code 接入（P1-5 发现性）——此前只能手编
+             ~/.cc-pets/settings.json。原生用户两项都留空即原生形态。 -->
+        <div class="field variant-field">
+          <span class="field-label">封装版数据目录（可选）</span>
+          <span class="field-control">
+            <input id="claude-data-dir" type="text" placeholder="默认 ~/.claude，原生用户留空" spellcheck="false" />
+          </span>
+          <span class="field-hint">改动需重启应用生效</span>
+        </div>
+        <div class="field variant-field">
+          <span class="field-label">聊天启动命令（可选）</span>
+          <span class="field-control">
+            <input id="claude-chat-launcher" type="text" placeholder="如 cfuse --skip-update，原生留空" spellcheck="false" />
+          </span>
+          <span class="field-hint">下次打开聊天生效</span>
+        </div>
       </section>
     </main>
   </body>

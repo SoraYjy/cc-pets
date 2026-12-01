@@ -12,11 +12,11 @@ pub struct Settings {
     #[serde(default = "default_pet_zoom")]
     pub pet_zoom: f32,
     /// 可选：封装变体 Claude Code 的数据目录（监控走它；缺省 = 原生
-    /// `~/.claude`）。手改配置文件设置，不经设置窗口。
+    /// `~/.claude`）。设置窗「封装版」区或手改 settings.json 均可设。
     #[serde(rename = "claudeDataDir", default, skip_serializing_if = "Option::is_none")]
     pub claude_data_dir: Option<String>,
     /// 可选：聊天启动命令（程序名 + 空格分隔参数；聊天经它启动，工作目录
-    /// 固定 `~/.cc-pets`）。缺省 = 原生裸 `claude`。手改配置文件设置。
+    /// 固定 `~/.cc-pets`）。缺省 = 原生裸 `claude`。设置窗或手改均可设。
     #[serde(rename = "claudeChatLauncher", default, skip_serializing_if = "Option::is_none")]
     pub claude_chat_launcher: Option<String>,
 }
@@ -155,21 +155,39 @@ pub fn get_settings() -> Settings {
 
 /// 前端改动设置时保存；style 非法拒收（Err），opacity/pet_zoom 越域 clamp
 /// 后照存不报错，petSkin 空/空白归一化 "default" 后照存（不校验在皮肤集内，
-/// 可用性归前端）。
+/// 可用性归前端）。变体两字段：空白串归 None（= 原生形态，settings.json
+/// 里该键随 skip_serializing 消失），非空 trim 后照存。
 #[tauri::command]
-pub fn save_settings(style: String, opacity: f32, pet_skin: String, pet_zoom: f32) -> Result<(), String> {
-    save_settings_at(&settings_path(), style, opacity, pet_skin, pet_zoom)
+pub fn save_settings(
+    style: String,
+    opacity: f32,
+    pet_skin: String,
+    pet_zoom: f32,
+    claude_data_dir: Option<String>,
+    claude_chat_launcher: Option<String>,
+) -> Result<(), String> {
+    save_settings_at(
+        &settings_path(),
+        style,
+        opacity,
+        pet_skin,
+        pet_zoom,
+        claude_data_dir,
+        claude_chat_launcher,
+    )
 }
 
-/// save_settings 的可测内核（指定路径）。读-改-写：手配字段
-/// （claudeDataDir/claudeChatLauncher）不经设置命令，必须原样保留——
-/// 整存会把它们抹掉（回归钉 test_save_settings_preserves_variant_fields）。
+/// save_settings 的可测内核（指定路径）。读-改-写：变体两字段经参数直写
+/// （UI 来源），空白归 None——手改 settings.json 的字段在 UI 不触碰时由
+/// UI 侧回填当前值保全，UI 清空输入框即代表清除。
 pub fn save_settings_at(
     path: &Path,
     style: String,
     opacity: f32,
     pet_skin: String,
     pet_zoom: f32,
+    claude_data_dir: Option<String>,
+    claude_chat_launcher: Option<String>,
 ) -> Result<(), String> {
     if !valid_style(&style) {
         return Err(format!("invalid style: {style} (expected a|b|c)"));
@@ -179,11 +197,19 @@ pub fn save_settings_at(
     } else {
         pet_skin
     };
+    let normalize_variant = |v: Option<String>| -> Option<String> {
+        match v {
+            Some(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+            _ => None,
+        }
+    };
     let mut current = load_from(path);
     current.style = style;
     current.opacity = clamp_opacity(opacity);
     current.pet_skin = pet_skin;
     current.pet_zoom = clamp_pet_zoom(pet_zoom);
+    current.claude_data_dir = normalize_variant(claude_data_dir);
+    current.claude_chat_launcher = normalize_variant(claude_chat_launcher);
     save_to(path, &current)
 }
 
@@ -306,5 +332,36 @@ mod tests {
         assert_eq!(clamp_pet_zoom(0.1), 0.5);
         assert_eq!(clamp_pet_zoom(1.0), 1.0);
         assert_eq!(clamp_pet_zoom(0.8), 0.8);
+    }
+
+    #[test]
+    fn test_save_settings_at_variant_fields_set_and_clear() {
+        // 变体设置项回归钉（v2.0 设置窗）：Some 非空白 → 落盘；Some 空白
+        // → 归 None（键随 skip_serializing 消失，回原生形态）；None → 清。
+        let (_dir, path) = tmp("settings.json");
+        std::fs::write(
+            &path,
+            r#"{"style":"a","opacity":0.5,"claudeDataDir":"~/v/cc","claudeChatLauncher":"cfuse --skip-update"}"#,
+        )
+        .expect("write");
+        // UI 不触碰变体（回填当前值原样保存）→ 保全
+        save_settings_at(&path, "b".into(), 0.5, "default".into(), 1.0,
+            Some("~/v/cc".into()), Some("cfuse --skip-update".into())).expect("save");
+        let s = load_from(&path);
+        assert_eq!(s.claude_data_dir.as_deref(), Some("~/v/cc"));
+        assert_eq!(s.claude_chat_launcher.as_deref(), Some("cfuse --skip-update"));
+        // UI 清空输入框（Some 空白 / None）→ 清除
+        save_settings_at(&path, "b".into(), 0.5, "default".into(), 1.0,
+            Some("  ".into()), None).expect("save");
+        let s = load_from(&path);
+        assert_eq!(s.claude_data_dir, None);
+        assert_eq!(s.claude_chat_launcher, None);
+        assert_eq!(s.style, "b"); // 其余字段不受影响
+        // trim：前后空白剥掉照存
+        save_settings_at(&path, "b".into(), 0.5, "default".into(), 1.0,
+            Some("  ~/v/cc  ".into()), Some(" cfuse --skip-update ".into())).expect("save");
+        let s = load_from(&path);
+        assert_eq!(s.claude_data_dir.as_deref(), Some("~/v/cc"));
+        assert_eq!(s.claude_chat_launcher.as_deref(), Some("cfuse --skip-update"));
     }
 }

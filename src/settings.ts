@@ -27,13 +27,16 @@ import {
 /**
  * get_settings 返回形状 = src-tauri/src/settings.rs `Settings` 的 serde
  * 产物：petSkin 驼峰、pet_zoom 保持蛇形——历史字段名契约（save_settings
- * 入参用驼峰 petZoom，勿顺手统一）。
+ * 入参用驼峰 petZoom，勿顺手统一）。变体两字段仅在已设置时出现（Rust 侧
+ * skip_serializing_if），未设置读作 undefined。
  */
 export interface Settings {
   style: string;
   opacity: number;
   petSkin: string;
   pet_zoom: number;
+  claudeDataDir?: string;
+  claudeChatLauncher?: string;
 }
 
 // get_skins payload（src-tauri/src/skins.rs）：pet.json skins 映射，
@@ -55,6 +58,9 @@ const alphaRange = document.getElementById("alpha") as HTMLInputElement;
 const alphaValue = document.getElementById("alpha-value") as HTMLElement;
 const petZoomRange = document.getElementById("pet-zoom") as HTMLInputElement;
 const petZoomValue = document.getElementById("pet-zoom-value") as HTMLElement;
+// v2.0 封装版接入（P1-5）：数据目录 / 聊天启动命令。空串 = 原生形态。
+const claudeDataDirInput = document.getElementById("claude-data-dir") as HTMLInputElement;
+const claudeChatLauncherInput = document.getElementById("claude-chat-launcher") as HTMLInputElement;
 
 // debug.log 时间线（与 chat/sessions 窗同款 logLine）。
 function logLine(text: string): void {
@@ -65,6 +71,8 @@ let currentStyle: ThemeStyle = "c";
 let currentOpacity = 0.92;
 let currentSkin = "default";
 let currentPetZoom = 1.0;
+let currentClaudeDataDir = "";
+let currentClaudeChatLauncher = "";
 
 // get_skins 结果缓存（终审 Nit-2）：applySettingsToControls 校验 petSkin
 // 可用性用。get_skins 与 get_settings 到达顺序不定——启动路径只在
@@ -93,7 +101,7 @@ function syncSkinChips(): void {
   }
 }
 
-// 把四项设置应用到控件（normalize/clamp 兜手改的 settings.json）。
+// 把设置应用到控件（normalize/clamp 兜手改的 settings.json）。
 // 幂等，启动载入与 show 后重读共用。
 function applySettingsToControls(s: Settings): void {
   currentStyle = normalizeStyle(s.style);
@@ -104,6 +112,12 @@ function applySettingsToControls(s: Settings): void {
   alphaValue.textContent = String(currentOpacity);
   petZoomRange.value = String(currentPetZoom);
   petZoomValue.textContent = currentPetZoom.toFixed(2);
+  // 变体两字段：手改 settings.json 的值经 show 后重读回填输入框——UI 后续
+  // 保存会带上它们，不会把手配抹掉
+  currentClaudeDataDir = s.claudeDataDir ?? "";
+  currentClaudeChatLauncher = s.claudeChatLauncher ?? "";
+  claudeDataDirInput.value = currentClaudeDataDir;
+  claudeChatLauncherInput.value = currentClaudeChatLauncher;
   syncStyleChips();
   syncSkinChips();
 }
@@ -118,13 +132,18 @@ function applyDefaultsToControls(): void {
   });
 }
 
-// 持久化当前四项；保存失败保留已应用的界面并落一行日志。
+// 持久化当前设置；保存失败保留已应用的界面并落一行日志。变体两字段空串
+// 发 null（Rust 侧归 None 清除），非空 trim 后发送。
 function saveSettings(): void {
   invoke("save_settings", {
     style: currentStyle,
     opacity: currentOpacity,
     petSkin: currentSkin,
     petZoom: currentPetZoom,
+    claudeDataDir: currentClaudeDataDir.trim() ? currentClaudeDataDir.trim() : null,
+    claudeChatLauncher: currentClaudeChatLauncher.trim()
+      ? currentClaudeChatLauncher.trim()
+      : null,
   }).catch((err: unknown) => {
     console.error("save_settings failed:", err);
     logLine(`[settings] save_settings failed: ${String(err)}`);
@@ -175,6 +194,20 @@ petZoomRange.addEventListener("input", () => {
   );
 });
 petZoomRange.addEventListener("change", saveSettings);
+
+// ===== 封装版输入框（v2.0）：change（失焦/回车）才 save，不逐键写盘。
+// 生效时机在 html 提示语注明：数据目录重启生效（watcher 起轮时取一次），
+// launcher 下次打开聊天生效（spawn 时读）。 =====
+
+claudeDataDirInput.addEventListener("change", () => {
+  currentClaudeDataDir = claudeDataDirInput.value;
+  saveSettings();
+});
+
+claudeChatLauncherInput.addEventListener("change", () => {
+  currentClaudeChatLauncher = claudeChatLauncherInput.value;
+  saveSettings();
+});
 
 // ===== 皮肤芯片（照搬 chat ⚙ 既有链路）=====
 

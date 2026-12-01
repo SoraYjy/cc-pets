@@ -24,6 +24,12 @@ body {
   padding: 16px;
 }
 
+/* v2.0 封装版区：与四项外观设置之间加一条分隔，视觉上分组 */
+.variant-field {
+  border-top: 1px solid rgba(0, 0, 0, 0.08);
+  padding-top: 14px;
+}
+
 .field {
   display: flex;
   flex-direction: column;
@@ -32,6 +38,28 @@ body {
 
 .field-label {
   opacity: 0.6;
+}
+
+.field-hint {
+  opacity: 0.45;
+  font-size: 11px;
+}
+
+/* 文本输入（封装版目录/命令）：与整体一致的淡描边风格 */
+.field-control input[type="text"] {
+  flex: 1;
+  border: 1px solid rgba(0, 0, 0, 0.15);
+  border-radius: 6px;
+  padding: 4px 6px;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  min-width: 0;
+}
+
+.field-control input[type="text"]:focus {
+  outline: none;
+  border-color: rgba(0, 0, 0, 0.35);
 }
 
 .field-control {
