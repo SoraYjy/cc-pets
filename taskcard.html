@@ -8,9 +8,19 @@
     <script type="module" src="/src/taskcard.ts" defer></script>
   </head>
   <!-- 任务卡片窗：pet 窗裁决、本页纯执行（task-card-update 驱动）。
-       多任务堆叠展示（最新的在最上），每张卡各自可关。初始 hidden——
-       首帧由 update 事件揭幕，避免白卡闪现。 -->
+       多任务堆叠展示（最新的在最上），每张卡各自可关；底部圆钮一键收起
+       为「活跃会话数」徽标（Codex 同款交互）。初始 hidden——首帧由
+       update 事件揭幕，避免白卡闪现。 -->
   <body>
-    <div id="task-stack" hidden></div>
+    <div id="task-wrap" hidden>
+      <div id="task-stack"></div>
+      <button id="task-toggle" type="button" title="收起 / 展开任务卡片">
+        <svg id="task-chev" width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+          <path d="M3 9 L7 5 L11 9" fill="none" stroke="currentColor" stroke-width="1.8"
+                stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <span id="task-count" hidden></span>
+      </button>
+    </div>
   </body>
 </html>

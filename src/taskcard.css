@@ -1,5 +1,7 @@
-/* 任务卡片窗（taskcard.html）：白卡片堆叠、圆角阴影、优雅入场。
-   窗体本身透明（WebviewWindow transparent），视觉全在本层。 */
+/* 任务卡片窗（taskcard.html）：白卡片牌堆 + 底部收起圆钮（Codex 同款）。
+   窗体本身透明（WebviewWindow transparent），视觉全在本层。
+   body 底端对齐：窗口 setSize 高度变化时 macOS 保持底边不动，内容钉在
+   视口底 = 收起/展开全程圆钮的屏幕位置纹丝不动（丝滑的关键）。 */
 
 html,
 body {
@@ -7,32 +9,53 @@ body {
   padding: 0;
   background: transparent;
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  min-height: 100vh;
 }
 
-/* 堆叠容器四周留 16px 呼吸位：box-shadow 需要窗口内的绘制空间，贴满
-   窗口会被窗沿裁掉（终审 M5）；宽高由脚本量 margin-box 后 setSize。 */
-#task-stack {
-  position: relative;
+/* 容器四周留 16px 呼吸位：box-shadow 需要窗口内的绘制空间，贴满窗口会
+   被窗沿裁掉（终审 M5）；宽高由脚本量 margin-box 后 setSize。 */
+#task-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
   margin: 16px;
   /* transition 放基类（摘类才有动画）；.enter 只定义起点 */
   transition: opacity 200ms ease-out, transform 200ms ease-out;
 }
 
 /* 入场起点：脚本在 unhide 后挂 .enter，揭幕后摘类 → 过渡到常态。 */
-#task-stack.enter {
+#task-wrap.enter {
   opacity: 0;
   transform: translateY(8px);
 }
 
 /* 退场：150ms 淡出（覆盖基类 200ms），hide() 由脚本在超时后调用 */
-#task-stack.leaving {
+#task-wrap.leaving {
   opacity: 0;
   transition: opacity 150ms ease-out;
 }
 
-/* 单张卡——**牌堆层叠**（Sora 语义：后出的浮在前出的上面，关掉上层才
-   看得到下层）：绝对定位同位叠放，z-index 与 top 由脚本按深度写；
-   底缘露出 5px/层的阶梯作层数提示，关掉上层时整叠 200ms 下沉归位。 */
+/* 牌堆：脚本显式定高（绝对定位子元素不撑父容器）。收起 = 高度过渡到 0
+   + 淡出，卡片滑向底部的圆（body 底端对齐保证方向朝下收进）。 */
+#task-stack {
+  position: relative;
+  width: 100%;
+  transition: height 250ms cubic-bezier(0.33, 1, 0.68, 1), opacity 200ms ease-out;
+}
+
+#task-stack.collapsed {
+  height: 0 !important;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* 单张卡——**牌堆层叠**：绝对定位同位叠放，z-index 与 top 由脚本按深度
+   写；下层卡比上层多沉 16px，底缘露出底边条——一摞卡片的感觉（不完全
+   遮挡）。关掉上层时整叠 200ms 下沉归位。 */
 .task-card {
   position: absolute;
   left: 0;
@@ -72,7 +95,6 @@ body {
 
 .card-project {
   font-weight: 600;
-  /* 给右上角的 × 留出空间，避免长项目名顶到按钮下 */
   padding-right: 22px;
 }
 
@@ -85,8 +107,7 @@ body {
 }
 
 /* × 平时若隐若现；光标靠近（.hot，脚本轮询点亮——focusable:false 窗收
-   不到 mousemove，CSS :hover 不工作）显形并放大、移开缩回，带过渡。
-   padding 撑出足够命中区（终审 M5）。:hover 作原生事件可用时的增强。 */
+   不到 mousemove，CSS :hover 不工作）显形并放大、移开缩回，带过渡。 */
 .card-close {
   position: absolute;
   top: 2px;
@@ -107,4 +128,48 @@ body {
   opacity: 1;
   color: #1d1d1f;
   transform: scale(1.35);
+}
+
+/* ===== 收起 / 展开圆钮（对话框与助手之间）=====
+   展开态：白底黑边、向上箭头；收起态：淡绿底、活跃会话数。 */
+#task-toggle {
+  position: relative;
+  margin-top: 10px;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 1.5px solid #1d1d1f;
+  background: rgba(255, 255, 255, 0.97);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.14);
+  color: #1d1d1f;
+  font: 600 13px -apple-system, system-ui, sans-serif;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  transition: background-color 250ms ease, transform 150ms ease;
+}
+
+#task-toggle.hot {
+  transform: scale(1.1);
+}
+
+#task-toggle.collapsed {
+  background: #d7f2de;
+  border-color: #34c759;
+  color: #1f7a3d;
+}
+
+#task-toggle.collapsed #task-chev {
+  display: none;
+}
+
+#task-chev {
+  display: block;
+}
+
+#task-count {
+  display: block;
+  line-height: 1;
 }
