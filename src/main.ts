@@ -971,6 +971,12 @@ async function taskCardTick(): Promise<void> {
           debug(
             `window-map ${label}: visible=${vis} pos=${pos ? `${pos.x},${pos.y}` : "?"} size=${size ? `${size.width}x${size.height}` : "?"}`,
           );
+          if (label === "pet") {
+            const zoom = clampPetZoom(petZoom);
+            debug(
+              `anchor-params: petZoom=${zoom} cellHeadGapPx=${cellHeadGapPx} elemYShift=${elemYShift}`,
+            );
+          }
         } catch (err) {
           debug(`window-map ${label}: probe failed ${String(err)}`);
         }
