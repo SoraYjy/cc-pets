@@ -958,7 +958,14 @@ async function taskCardTick(): Promise<void> {
   let availH: number | undefined;
   if (decision.visible) {
     availH = await placeWindowNearPet(card, CARD_WIDTH, taskCardHeight, TASK_CARD_LABEL, true, TASK_CARD_GAP_PX);
-    reassertPetOnTop(); // pet 必须压住卡片（alwaysOnTop 窗按创建序堆叠，同气泡）
+    reassertPetOnTop(); // pet 压住 chat/panel（同气泡）
+    // 卡片窗反压回 pet 之上（Sora 反馈轮根因修复）：任务卡窗 100% 落在
+    // pet 矩形内，pet 置顶其上 → macOS 遮挡态 → WebKit 暂停合成，屏幕
+    // 冻结在旧帧（DOM 在收起、画面不收）。pinBottom 后牌堆只存在于绘制
+    // 上缘之上的净空，与猫像素零重叠——卡片窗必须永远在 pet 之上。
+    await card.setAlwaysOnTop(true).catch((err: unknown) =>
+      showDebug(`taskcard reassert failed: ${errorText(err)}`),
+    );
     // 全窗位地图（Sora 反馈轮排查：圆钮被挡/看不见——每 tick 落一帧全窗
     // 可见性+位置+尺寸，屏幕上任何白卡都有主）
     void (async () => {
@@ -1045,6 +1052,7 @@ async function ensureTaskCardWindow(): Promise<WebviewWindow | null> {
     taskCardCreateInFlight = false;
     debug("task card window created", 5000);
     reassertPetOnTop();
+    void card.setAlwaysOnTop(true).catch(() => {}); // 卡片窗压回 pet 之上（遮挡态根因，见 tick）
     void taskCardTick(); // fresh push
   });
   void card.once("tauri://error", (e) => {
