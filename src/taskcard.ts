@@ -318,12 +318,18 @@ function render(p: TaskCardUpdatePayload): void {
       }, COLLAPSE_ANIM_MS);
     }
   } else if (pageCollapsed) {
+    logLine(`[taskcard] collapsed render (already) entries=${p.entries.length}`);
     // 已是收起态（含隐藏后复现）：直接按收起尺寸
     if (shrinkTimer !== null) {
       window.clearTimeout(shrinkTimer);
       shrinkTimer = null;
     }
     setSizeTo(collapsedH);
+    logLine(
+      `[taskcard] dump: win=${window.innerWidth}x${window.innerHeight} ` +
+        `stack=${stackEl.offsetHeight} stackChildren=${stackEl.querySelectorAll(".task-card").length} ` +
+        `wrap=${Math.round(wrapEl.getBoundingClientRect().height)} collapsed=${pageCollapsed}`,
+    );
   } else {
     // 展开态（含刚展开）：立刻扩窗，卡片在扩好的窗内过渡展开
     if (shrinkTimer !== null) {
