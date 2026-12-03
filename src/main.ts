@@ -81,9 +81,11 @@ const SESSIONS_HEIGHT = 380;
 const TASK_CARD_LABEL = "taskcard";
 const CARD_WIDTH = 300;
 const CARD_INITIAL_HEIGHT = 120;
-/** 任务卡与助手绘制上缘的间距：12px（比气泡的 8px 稍大——圆钮底缘悬在
- * 发丝尖上方，永不与置顶宠物窗的任何可见像素重叠）。 */
-const TASK_CARD_GAP_PX = 12;
+/** 任务卡圆钮与助手的贴头距离：负值 = 圆钮底缘压进发丝低 alpha 区
+ * 22px——那一带像素近不可见（cellHeadGapPx 实测 45×zoom 才到可见头），
+ * 置顶宠物窗只会给圆钮下缘一点淡影，观感「圆钮贴在猫头上」。
+ * 若换肤后发丝变得实，此值需回正。 */
+const TASK_CARD_GAP_PX = -22;
 
 // wire shape 与 taskcard.ts 各自声明副本（沿 chat-event 先例）。
 // 堆叠语义（Sora 指定）：entries[0] 渲染在最上（最新），每张单独可关。
