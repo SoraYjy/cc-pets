@@ -17,6 +17,7 @@
 //!
 //! wire shape 与 pet 窗各自声明副本（沿 chat-event 先例）。
 
+import { invoke } from "@tauri-apps/api/core";
 import { cursorPosition, getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { emit, listen } from "@tauri-apps/api/event";
 
@@ -50,6 +51,12 @@ const wrapEl = document.getElementById("task-wrap") as HTMLElement;
 const stackEl = document.getElementById("task-stack") as HTMLElement;
 const toggleBtn = document.getElementById("task-toggle") as HTMLButtonElement;
 const countEl = document.getElementById("task-count") as HTMLElement;
+
+// debug.log 时间线（Sora 反馈轮：收起链路三处埋点——点圆钮没反应时先看
+// 这三行断在哪一段：click → pet 翻转 → render 收起 → 缩窗完成）
+function logLine(text: string): void {
+  void invoke("append_debug", { line: text }).catch(() => {});
+}
 
 const win = getCurrentWindow();
 
@@ -189,6 +196,9 @@ function render(p: TaskCardUpdatePayload): void {
   // 收起态先行落账：圆钮样式与活跃数始终即时刷新（收起时 tick 到达也更新）
   const wasCollapsed = pageCollapsed;
   pageCollapsed = p.collapsed;
+  if (pageCollapsed !== wasCollapsed) {
+    logLine(`[taskcard] render collapsed ${wasCollapsed}→${pageCollapsed} entries=${p.entries.length}`);
+  }
   activeCount = p.entries.filter((e) => e.mode === "running").length;
   toggleBtn.classList.toggle("collapsed", pageCollapsed);
   countEl.textContent = String(activeCount);
@@ -300,8 +310,10 @@ function render(p: TaskCardUpdatePayload): void {
   if (pageCollapsed && !wasCollapsed && wasHidden === false) {
     // 刚收起：内容 250ms 过渡滑进圆钮，窗口收缩等动画收尾（透明窗，无跳）
     if (shrinkTimer === null) {
+      logLine(`[taskcard] collapse anim → shrink in ${COLLAPSE_ANIM_MS}ms h=${collapsedH}`);
       shrinkTimer = window.setTimeout(() => {
         shrinkTimer = null;
+        logLine(`[taskcard] shrink done h=${collapsedH}`);
         setSizeTo(collapsedH);
       }, COLLAPSE_ANIM_MS);
     }
@@ -341,6 +353,7 @@ stackEl.addEventListener("click", (ev) => {
 
 // 圆钮：只发翻转回执，收起态归 pet 裁决（状态单向）
 toggleBtn.addEventListener("click", () => {
+  logLine("[taskcard] toggle clicked");
   emit("task-card-toggle", {}).catch(
     (err: unknown) => console.error("task-card-toggle emit failed:", err),
   );
