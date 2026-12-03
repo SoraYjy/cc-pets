@@ -81,6 +81,9 @@ const SESSIONS_HEIGHT = 380;
 const TASK_CARD_LABEL = "taskcard";
 const CARD_WIDTH = 300;
 const CARD_INITIAL_HEIGHT = 120;
+/** 任务卡与助手绘制上缘的间距：12px（比气泡的 8px 稍大——圆钮底缘悬在
+ * 发丝尖上方，永不与置顶宠物窗的任何可见像素重叠）。 */
+const TASK_CARD_GAP_PX = 12;
 
 // wire shape 与 taskcard.ts 各自声明副本（沿 chat-event 先例）。
 // 堆叠语义（Sora 指定）：entries[0] 渲染在最上（最新），每张单独可关。
@@ -613,7 +616,7 @@ function setupListeners(): void {
   void listen<TaskCardHeightPayload>("task-card-height", (e) => {
     taskCardHeight = e.payload.height;
     if (taskCardShowing && taskCardWin) {
-      void placeWindowNearPet(taskCardWin, CARD_WIDTH, taskCardHeight, TASK_CARD_LABEL, true);
+      void placeWindowNearPet(taskCardWin, CARD_WIDTH, taskCardHeight, TASK_CARD_LABEL, true, TASK_CARD_GAP_PX);
     }
   });
   // 圆钮回执（v2.0 收起/展开，Codex 同款）：翻转裁决，tick 下发新态
@@ -819,6 +822,7 @@ async function positionNearPet(
   width: number,
   height: number,
   pinBottom = false,
+  gap: number = CHAT_GAP_PX,
 ): Promise<{ x?: number; y?: number; availH?: number }> {
   const petWin = getCurrentWindow();
   const [mon, petPos, petSize, probeSf] = await Promise.all([
@@ -852,16 +856,15 @@ async function positionNearPet(
   // oversized (288×312) and the sprite layer scales bottom-center, so the
   // visible head top is NOT the window top:
   //   head = petTop + ELEM_Y + elemYShift + CELL_H × (1 − petZoom)
-  //          + cellHeadGapPx × petZoom
   // (zoom 1.0 → head at +104, 0.5 → +208, 1.5 → +0 = the window top;
-  // elemYShift = 顶部贴线的窗内上滑，见 dragTick / splitVerticalTarget;
-  // cellHeadGapPx = 格顶留白的 alpha 实测值——与 dragHeadOffsetPx 同一口
-  // 径，含它圆钮/气泡才贴到**可见**猫头而不是悬在格顶上方一截)。
+  // elemYShift = 顶部贴线的窗内上滑，见 dragTick / splitVerticalTarget).
+  // 注意口径：这是**绘制内容上缘**（格顶 = 任何可见像素之上），不含
+  // cellHeadGapPx——那 45px×zoom 是发丝低 alpha 区，锚点若含它，悬浮物
+  // （圆钮）会被置顶宠物窗的发丝像素盖住（Sora 反馈轮实证）。头线到可
+  // 见头之间的发丝带，视觉上由浮窗与猫「叠靠」自然填充。
   // Bubbles/panels sit 8px above that head line; at zoom 1.5 this
   // reproduces the legacy window-top anchoring exactly.
-  const zoom = clampPetZoom(petZoom);
-  const headTop =
-    petL.y + ELEM_Y + elemYShift + CELL_H * (1 - zoom) + cellHeadGapPx * zoom;
+  const headTop = petL.y + ELEM_Y + elemYShift + CELL_H * (1 - clampPetZoom(petZoom));
   // 放置算法本体在 placement.ts（纯函数 + 金测：正上→右→左回退、显示器
   // 钳制、workArea 下界、pinBottom 底边钉头线），此处只做探针取数与逻辑
   // 坐标换算。
@@ -879,7 +882,7 @@ async function positionNearPet(
     headTop,
     width,
     height,
-    gap: CHAT_GAP_PX,
+    gap,
     pinBottom,
   });
 }
@@ -896,8 +899,9 @@ async function placeWindowNearPet(
   height: number,
   label: string,
   pinBottom = false,
+  gap: number = CHAT_GAP_PX,
 ): Promise<number | undefined> {
-  const { x, y, availH } = await positionNearPet(width, height, pinBottom);
+  const { x, y, availH } = await positionNearPet(width, height, pinBottom, gap);
   if (x === undefined || y === undefined) {
     debug(`${label} reposition skipped (probe failed)`, 5000);
     return availH;
@@ -951,7 +955,7 @@ async function taskCardTick(): Promise<void> {
   // 再单次下发决策 + 裁剪上限（不可见路径无需放置，null = 无上限）。
   let availH: number | undefined;
   if (decision.visible) {
-    availH = await placeWindowNearPet(card, CARD_WIDTH, taskCardHeight, TASK_CARD_LABEL, true);
+    availH = await placeWindowNearPet(card, CARD_WIDTH, taskCardHeight, TASK_CARD_LABEL, true, TASK_CARD_GAP_PX);
     reassertPetOnTop(); // pet 必须压住卡片（alwaysOnTop 窗按创建序堆叠，同气泡）
     // 全窗位地图（Sora 反馈轮排查：圆钮被挡/看不见——每 tick 落一帧全窗
     // 可见性+位置+尺寸，屏幕上任何白卡都有主）
@@ -1011,7 +1015,7 @@ async function ensureTaskCardWindow(): Promise<WebviewWindow | null> {
   }
   if (taskCardCreateInFlight) return null; // 上一发未落：本轮跳过，下个 tick 再试
   taskCardCreateInFlight = true;
-  const { x, y } = await positionNearPet(CARD_WIDTH, CARD_INITIAL_HEIGHT, true);
+  const { x, y } = await positionNearPet(CARD_WIDTH, CARD_INITIAL_HEIGHT, true, TASK_CARD_GAP_PX);
   const card = new WebviewWindow(TASK_CARD_LABEL, {
     url: "taskcard.html",
     x,
@@ -1523,7 +1527,7 @@ function dragTick(): void {
         // pinBottom 保圆钮贴头线）。仅在位置实变帧执行（帧去重之上），
         // 失败不打断拖拽帧。
         if (taskCardShowing && taskCardWin) {
-          await placeWindowNearPet(taskCardWin, CARD_WIDTH, taskCardHeight, TASK_CARD_LABEL, true).catch(
+          await placeWindowNearPet(taskCardWin, CARD_WIDTH, taskCardHeight, TASK_CARD_LABEL, true, TASK_CARD_GAP_PX).catch(
             (err: unknown) => debug(`taskcard drag-follow failed: ${errorText(err)}`),
           );
         }
