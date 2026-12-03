@@ -204,64 +204,77 @@ function render(p: TaskCardUpdatePayload): void {
   countEl.textContent = String(activeCount);
   countEl.hidden = !pageCollapsed;
 
-  // keyed 重建 + 牌堆布局（收起时也照常更新——展开时内容已是最新）。
-  // maxDeckHeight 有值时**只渲染放得下的最新几张**（放不下的旧卡不挂载，
-  // 圆钮活跃数照报全量——Codex 同款：徽标计数 ≥ 可见卡数）。
+  // keyed 重建 + 牌堆布局。收起分两段：过渡段卡片留在 DOM 播 card-sink
+  // （下滑 18px + 淡出，方向朝圆钮），shrinkTimer 到点统一「摘卡 + 缩窗」
+  // ——摘出渲染树的节点物理不可能上屏（CSS 裁剪在遮挡态实证不可靠，Sora
+  // 反馈轮）。展开（含收起→展开的重挂）照常挂载并播入场动画；
+  // maxDeckHeight 有值时只挂载放得下的最新几张（圆钮活跃数照报全量）。
   const seen = new Set<string>();
   const frag = document.createDocumentFragment();
   const cap = p.maxDeckHeight;
   const pending: Array<{ el: HTMLElement; entry: TaskCardEntryPayload }> = [];
-  for (const entry of p.entries) {
-    seen.add(entry.sid);
-    let el = cardEls.get(entry.sid);
-    if (el === undefined) {
-      el = buildEntry(entry);
-      cardEls.set(entry.sid, el);
-      el.classList.add("fresh");
-      const node = el;
-      node.addEventListener(
-        "animationend",
-        () => node.classList.remove("fresh"),
-        { once: true },
-      );
-    } else {
-      applyEntry(el, entry);
-    }
-    pending.push({ el, entry });
-  }
-  // 挂临时容器量高（未挂载元素 offsetHeight 为 0——终审 C1 同源约束；
-  // 宽度对齐牌堆内容盒 268 = 300 − wrap 左右 margin 16×2）
-  const measureHost = document.createElement("div");
-  measureHost.style.cssText =
-    "position:absolute;left:-9999px;top:0;width:268px;visibility:hidden;";
-  for (const { el } of pending) measureHost.appendChild(el);
-  stackEl.appendChild(measureHost);
-  let usedH = 0;
+  const collapseStarting = pageCollapsed && !wasCollapsed;
+  const remount = !pageCollapsed && wasCollapsed; // 收起→展开：重挂播入场
   let kept = 0;
   let maxKeptCardH = 0;
-  for (const { el } of pending) {
-    const step = kept > 0 ? DECK_STEP_PX : 0;
-    if (cap !== null && usedH + el.offsetHeight + step > cap) {
-      continue; // 放不下：本卡及其后的旧卡全部不展示
+  if (!pageCollapsed || collapseStarting) {
+    for (const entry of p.entries) {
+      seen.add(entry.sid);
+      let el = cardEls.get(entry.sid);
+      const isNew = el === undefined;
+      if (isNew) {
+        el = buildEntry(entry);
+        cardEls.set(entry.sid, el);
+      } else {
+        applyEntry(el, entry);
+      }
+      if (isNew || remount) {
+        el.classList.add("fresh");
+        const node = el;
+        node.addEventListener(
+          "animationend",
+          () => node.classList.remove("fresh"),
+          { once: true },
+        );
+      }
+      pending.push({ el, entry });
     }
-    usedH += el.offsetHeight + step;
-    const depth = kept;
-    el.style.zIndex = String(p.entries.length - depth);
-    el.style.top = `${depth * DECK_STEP_PX}px`;
-    el.style.left = `${depth * DECK_INSET_PX}px`;
-    el.style.right = `${depth * DECK_INSET_PX}px`;
-    frag.appendChild(el);
-    maxKeptCardH = Math.max(maxKeptCardH, el.offsetHeight);
-    kept += 1;
-  }
-  measureHost.remove();
-  for (const [sid, el] of cardEls) {
-    if (!seen.has(sid)) {
-      el.remove();
-      cardEls.delete(sid);
+    // 挂临时容器量高（未挂载元素 offsetHeight 为 0——终审 C1 同源约束；
+    // 宽度对齐牌堆内容盒 268 = 300 − wrap 左右 margin 16×2）
+    const measureHost = document.createElement("div");
+    measureHost.style.cssText =
+      "position:absolute;left:-9999px;top:0;width:268px;visibility:hidden;";
+    for (const { el } of pending) measureHost.appendChild(el);
+    stackEl.appendChild(measureHost);
+    let usedH = 0;
+    for (const { el } of pending) {
+      const step = kept > 0 ? DECK_STEP_PX : 0;
+      if (cap !== null && usedH + el.offsetHeight + step > cap) {
+        continue; // 放不下：本卡及其后的旧卡全部不展示
+      }
+      usedH += el.offsetHeight + step;
+      const depth = kept;
+      el.style.zIndex = String(p.entries.length - depth);
+      el.style.top = `${depth * DECK_STEP_PX}px`;
+      el.style.left = `${depth * DECK_INSET_PX}px`;
+      el.style.right = `${depth * DECK_INSET_PX}px`;
+      frag.appendChild(el);
+      maxKeptCardH = Math.max(maxKeptCardH, el.offsetHeight);
+      kept += 1;
     }
+    measureHost.remove();
+    for (const [sid, el] of cardEls) {
+      if (!seen.has(sid)) {
+        el.remove();
+        cardEls.delete(sid);
+      }
+    }
+    stackEl.replaceChildren(frag);
+    if (collapseStarting) stackEl.classList.add("collapsing");
+  } else {
+    stackEl.replaceChildren(); // 收起稳态：堆内零节点，物理不可能上屏
   }
-  stackEl.replaceChildren(frag);
+  if (!pageCollapsed) stackEl.classList.remove("collapsing");
 
   if (leaveTimer !== null) {
     window.clearTimeout(leaveTimer);
@@ -273,17 +286,17 @@ function render(p: TaskCardUpdatePayload): void {
   wrapEl.hidden = false;
   if (wasHidden) wrapEl.classList.add("enter");
 
-  // 牌堆高度：收起态压 0（css .collapsed 过渡到 0 + 淡出），展开态 = 最深
-  // 卡的底缘（绝对定位子元素不撑父容器，须显式）。各卡内收不改变底缘计算
-  // ——top 已含阶梯，高度按实际盒量。
+  // 牌堆高度：收起稳态 0（堆内无卡）；过渡段维持原高（让 card-sink 有
+  // 演出空间）；展开态 = 最深卡底缘（绝对定位子元素不撑父容器，须显式）。
+  // 各卡内收不改变底缘计算——top 已含阶梯，高度按实际盒量。
   let deckBottom = 0;
   for (const el of cardEls.values()) {
-    if (el.style.display === "none") continue;
+    if (!el.isConnected) continue;
     const bottom = (parseFloat(el.style.top) || 0) + el.offsetHeight;
     deckBottom = Math.max(deckBottom, bottom);
   }
   const deckH = kept > 0 ? deckBottom : 0;
-  stackEl.style.height = pageCollapsed ? "0px" : `${deckH}px`;
+  stackEl.style.height = pageCollapsed && !collapseStarting ? "0px" : `${deckH}px`;
 
   // 窗口高度（透明窗：只对可见内容负责；macOS setSize 保持底边不动 +
   // body 底端对齐 → 圆钮的屏幕位置在收起/展开全程不动）
@@ -308,12 +321,12 @@ function render(p: TaskCardUpdatePayload): void {
   };
 
   if (pageCollapsed && !wasCollapsed && wasHidden === false) {
-    // 刚收起：内容 250ms 过渡滑进圆钮，窗口收缩等动画收尾（透明窗，无跳）
+    // 刚收起：card-sink 过渡 250ms，收尾统一「摘卡 + 缩窗」
     if (shrinkTimer === null) {
-      logLine(`[taskcard] collapse anim → shrink in ${COLLAPSE_ANIM_MS}ms h=${collapsedH}`);
       shrinkTimer = window.setTimeout(() => {
         shrinkTimer = null;
-        logLine(`[taskcard] shrink done h=${collapsedH}`);
+        stackEl.classList.remove("collapsing");
+        stackEl.replaceChildren(); // 摘卡（收起稳态：堆内零节点）
         setSizeTo(collapsedH);
       }, COLLAPSE_ANIM_MS);
     }

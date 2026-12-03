@@ -74,6 +74,19 @@ body {
   animation: card-in 200ms ease-out;
 }
 
+/* 收起过渡段：整堆下滑 18px + 淡出（方向朝圆钮），260ms 后脚本摘卡 +
+   缩窗。forwards 卡住终态，摘除前不回闪。 */
+#task-stack.collapsing .task-card {
+  animation: card-sink 250ms ease-in forwards;
+}
+
+@keyframes card-sink {
+  to {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+}
+
 @keyframes card-in {
   from {
     opacity: 0;
