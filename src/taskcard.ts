@@ -340,6 +340,11 @@ function render(p: TaskCardUpdatePayload): void {
   }
   startHotPoll();
   void updateHot(); // 光标已在热区上时立刻点亮，不等首个轮询周期
+  logLine(
+    `[taskcard] geom: win=${window.innerWidth}x${window.innerHeight} ` +
+      `stack=${stackEl.offsetHeight}/${stackEl.style.height} kept=${kept}/${p.entries.length} ` +
+      `toggle=${toggleBtn.getBoundingClientRect().top.toFixed(0)} collapsed=${pageCollapsed} shown=${shown}`,
+  );
 }
 
 void listen<TaskCardUpdatePayload>("task-card-update", (e) => {
