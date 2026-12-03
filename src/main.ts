@@ -619,6 +619,7 @@ function setupListeners(): void {
   // 圆钮回执（v2.0 收起/展开，Codex 同款）：翻转裁决，tick 下发新态
   void listen("task-card-toggle", () => {
     taskCardCollapsed = !taskCardCollapsed;
+    debug(`task-card-toggle → collapsed=${taskCardCollapsed}`);
     void taskCardTick();
   });
 
@@ -851,11 +852,16 @@ async function positionNearPet(
   // oversized (288×312) and the sprite layer scales bottom-center, so the
   // visible head top is NOT the window top:
   //   head = petTop + ELEM_Y + elemYShift + CELL_H × (1 − petZoom)
+  //          + cellHeadGapPx × petZoom
   // (zoom 1.0 → head at +104, 0.5 → +208, 1.5 → +0 = the window top;
-  // elemYShift = 顶部贴线的窗内上滑，见 dragTick / splitVerticalTarget).
+  // elemYShift = 顶部贴线的窗内上滑，见 dragTick / splitVerticalTarget;
+  // cellHeadGapPx = 格顶留白的 alpha 实测值——与 dragHeadOffsetPx 同一口
+  // 径，含它圆钮/气泡才贴到**可见**猫头而不是悬在格顶上方一截)。
   // Bubbles/panels sit 8px above that head line; at zoom 1.5 this
   // reproduces the legacy window-top anchoring exactly.
-  const headTop = petL.y + ELEM_Y + elemYShift + CELL_H * (1 - clampPetZoom(petZoom));
+  const zoom = clampPetZoom(petZoom);
+  const headTop =
+    petL.y + ELEM_Y + elemYShift + CELL_H * (1 - zoom) + cellHeadGapPx * zoom;
   // 放置算法本体在 placement.ts（纯函数 + 金测：正上→右→左回退、显示器
   // 钳制、workArea 下界、pinBottom 底边钉头线），此处只做探针取数与逻辑
   // 坐标换算。
