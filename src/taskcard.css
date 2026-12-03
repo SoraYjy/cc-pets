@@ -54,13 +54,11 @@ body {
   pointer-events: none;
 }
 
-/* 单张卡——**牌堆层叠**：绝对定位同位叠放，z-index 与 top 由脚本按深度
-   写；下层卡比上层多沉 16px，底缘露出底边条——一摞卡片的感觉（不完全
-   遮挡）。关掉上层时整叠 200ms 下沉归位。 */
+/* 单张卡——**牌堆层叠**：绝对定位，z-index/top/left/right 由脚本按深度
+   写——下层卡多沉 8px、两侧各内收 7px，露出的部分是带圆角的「整卡边」
+   而不是被砍平的切片（Sora 反馈轮）；关掉上层时下层 200ms 归位。 */
 .task-card {
   position: absolute;
-  left: 0;
-  right: 0;
   box-sizing: border-box;
   background: rgba(255, 255, 255, 0.97);
   border-radius: 12px;
@@ -68,7 +66,7 @@ body {
   padding: 10px 12px;
   font: 13px -apple-system, system-ui, sans-serif;
   color: #1d1d1f;
-  transition: top 200ms ease-out;
+  transition: top 200ms ease-out, left 200ms ease-out, right 200ms ease-out;
 }
 
 /* 新挂载的卡播入场动画（挂 .fresh 才有——in-place 更新的旧卡不重播） */

@@ -39,7 +39,8 @@ interface TaskCardUpdatePayload {
 
 const CARD_WIDTH = 300;
 const LEAVE_MS = 150; // 与 taskcard.css .leaving 的 transition 同步
-const DECK_STEP_PX = 16; // 牌堆深度阶梯：下层卡多沉 16px——一摞卡片的感觉
+const DECK_STEP_PX = 8; // 牌堆深度阶梯：下层卡多沉 8px
+const DECK_INSET_PX = 7; // 牌堆两侧内收：下层卡左右各缩 7px——露出的边带圆角，不是切片
 const COLLAPSE_ANIM_MS = 260; // 略大于 css 高度过渡 250ms，动画收尾再缩窗
 const HOT_POLL_MS = 120; // 光标轮询周期（× 与圆钮点亮）
 const TOGGLE_GAP_PX = 10; // 与 taskcard.css #task-toggle margin-top 同步
@@ -234,8 +235,11 @@ function render(p: TaskCardUpdatePayload): void {
       continue; // 放不下：本卡及其后的旧卡全部不展示
     }
     usedH += el.offsetHeight + step;
-    el.style.zIndex = String(p.entries.length - kept);
-    el.style.top = `${kept * DECK_STEP_PX}px`;
+    const depth = kept;
+    el.style.zIndex = String(p.entries.length - depth);
+    el.style.top = `${depth * DECK_STEP_PX}px`;
+    el.style.left = `${depth * DECK_INSET_PX}px`;
+    el.style.right = `${depth * DECK_INSET_PX}px`;
     frag.appendChild(el);
     maxKeptCardH = Math.max(maxKeptCardH, el.offsetHeight);
     kept += 1;
@@ -259,9 +263,16 @@ function render(p: TaskCardUpdatePayload): void {
   wrapEl.hidden = false;
   if (wasHidden) wrapEl.classList.add("enter");
 
-  // 牌堆高度：收起态压 0（css .collapsed 过渡到 0 + 淡出），展开态为
-  // 最高保留卡 + 深度阶梯（绝对定位子元素不撑父容器，须显式）
-  const deckH = maxKeptCardH + Math.max(0, kept - 1) * DECK_STEP_PX;
+  // 牌堆高度：收起态压 0（css .collapsed 过渡到 0 + 淡出），展开态 = 最深
+  // 卡的底缘（绝对定位子元素不撑父容器，须显式）。各卡内收不改变底缘计算
+  // ——top 已含阶梯，高度按实际盒量。
+  let deckBottom = 0;
+  for (const el of cardEls.values()) {
+    if (el.style.display === "none") continue;
+    const bottom = (parseFloat(el.style.top) || 0) + el.offsetHeight;
+    deckBottom = Math.max(deckBottom, bottom);
+  }
+  const deckH = kept > 0 ? deckBottom : 0;
   stackEl.style.height = pageCollapsed ? "0px" : `${deckH}px`;
 
   // 窗口高度（透明窗：只对可见内容负责；macOS setSize 保持底边不动 +
