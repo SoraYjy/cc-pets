@@ -621,6 +621,29 @@ function setupListeners(): void {
     taskCardCollapsed = !taskCardCollapsed;
     debug(`task-card-toggle → collapsed=${taskCardCollapsed}`);
     void taskCardTick();
+    // 全窗位地图（Sora 反馈轮：屏幕上多了一张收不掉的白卡——把所有窗口
+    // 的可见性/位置/尺寸落日志，谁在屏幕上一目了然）
+    void (async () => {
+      for (const label of ["chat", "sessions", "settings", "taskcard"]) {
+        try {
+          const w = await WebviewWindow.getByLabel(label);
+          if (!w) {
+            debug(`window-map ${label}: absent`);
+            continue;
+          }
+          const [vis, pos, size] = await Promise.all([
+            w.isVisible().catch(() => null),
+            w.outerPosition().catch(() => null),
+            w.outerSize().catch(() => null),
+          ]);
+          debug(
+            `window-map ${label}: visible=${vis} pos=${pos ? `${pos.x},${pos.y}` : "?"} size=${size ? `${size.width}x${size.height}` : "?"}`,
+          );
+        } catch (err) {
+          debug(`window-map ${label}: probe failed ${String(err)}`);
+        }
+      }
+    })().catch(() => {});
   });
 
   // v1.2 Task 3: pet 窗聚焦 = 应用被激活（点通知 / Cmd-Tab 切回 / Dock 点击
