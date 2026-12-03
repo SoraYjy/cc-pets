@@ -222,15 +222,16 @@ function render(p: TaskCardUpdatePayload): void {
       seen.add(entry.sid);
       let el = cardEls.get(entry.sid);
       const isNew = el === undefined;
-      if (isNew) {
+      let node: HTMLElement;
+      if (el === undefined) {
         el = buildEntry(entry);
         cardEls.set(entry.sid, el);
       } else {
         applyEntry(el, entry);
       }
+      node = el;
       if (isNew || remount) {
-        el.classList.add("fresh");
-        const node = el;
+        node.classList.add("fresh");
         node.addEventListener(
           "animationend",
           () => node.classList.remove("fresh"),
