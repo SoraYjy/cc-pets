@@ -62,7 +62,6 @@ body {
   box-sizing: border-box;
   background: rgba(255, 255, 255, 0.97);
   border-radius: 12px;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
   padding: 10px 12px;
   font: 13px -apple-system, system-ui, sans-serif;
   color: #1d1d1f;
@@ -155,7 +154,6 @@ body {
   border-radius: 50%;
   border: 1.5px solid #1d1d1f;
   background: rgba(255, 255, 255, 0.97);
-  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.14);
   color: #1d1d1f;
   font: 600 13px -apple-system, system-ui, sans-serif;
   cursor: pointer;
@@ -184,7 +182,13 @@ body {
   display: block;
 }
 
+/* 数字只在收起态显示（展开态 = 箭头）——display 由 class 驱动，不能用
+   hidden 属性（会被下面的 display:block 压掉，数字常显——Sora 反馈轮） */
 #task-count {
-  display: block;
+  display: none;
   line-height: 1;
+}
+
+#task-toggle.collapsed #task-count {
+  display: block;
 }
