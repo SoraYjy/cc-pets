@@ -624,7 +624,6 @@ function setupListeners(): void {
   // 圆钮回执（v2.0 收起/展开，Codex 同款）：翻转裁决，tick 下发新态
   void listen("task-card-toggle", () => {
     taskCardCollapsed = !taskCardCollapsed;
-    debug(`task-card-toggle → collapsed=${taskCardCollapsed}`);
     void taskCardTick();
   });
 
@@ -966,35 +965,6 @@ async function taskCardTick(): Promise<void> {
     await card.setAlwaysOnTop(true).catch((err: unknown) =>
       showDebug(`taskcard reassert failed: ${errorText(err)}`),
     );
-    // 全窗位地图（Sora 反馈轮排查：圆钮被挡/看不见——每 tick 落一帧全窗
-    // 可见性+位置+尺寸，屏幕上任何白卡都有主）
-    void (async () => {
-      for (const label of ["pet", "chat", "sessions", "settings", "taskcard"]) {
-        try {
-          const w = await WebviewWindow.getByLabel(label);
-          if (!w) {
-            debug(`window-map ${label}: absent`);
-            continue;
-          }
-          const [vis, pos, size] = await Promise.all([
-            w.isVisible().catch(() => null),
-            w.outerPosition().catch(() => null),
-            w.outerSize().catch(() => null),
-          ]);
-          debug(
-            `window-map ${label}: visible=${vis} pos=${pos ? `${pos.x},${pos.y}` : "?"} size=${size ? `${size.width}x${size.height}` : "?"}`,
-          );
-          if (label === "pet") {
-            const zoom = clampPetZoom(petZoom);
-            debug(
-              `anchor-params: petZoom=${zoom} cellHeadGapPx=${cellHeadGapPx} elemYShift=${elemYShift}`,
-            );
-          }
-        } catch (err) {
-          debug(`window-map ${label}: probe failed ${String(err)}`);
-        }
-      }
-    })().catch(() => {});
   }
   void emit("task-card-update", {
     visible: decision.visible,

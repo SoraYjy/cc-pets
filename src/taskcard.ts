@@ -17,7 +17,6 @@
 //!
 //! wire shape 与 pet 窗各自声明副本（沿 chat-event 先例）。
 
-import { invoke } from "@tauri-apps/api/core";
 import { cursorPosition, getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { emit, listen } from "@tauri-apps/api/event";
 
@@ -51,12 +50,6 @@ const wrapEl = document.getElementById("task-wrap") as HTMLElement;
 const stackEl = document.getElementById("task-stack") as HTMLElement;
 const toggleBtn = document.getElementById("task-toggle") as HTMLButtonElement;
 const countEl = document.getElementById("task-count") as HTMLElement;
-
-// debug.log 时间线（Sora 反馈轮：收起链路三处埋点——点圆钮没反应时先看
-// 这三行断在哪一段：click → pet 翻转 → render 收起 → 缩窗完成）
-function logLine(text: string): void {
-  void invoke("append_debug", { line: text }).catch(() => {});
-}
 
 const win = getCurrentWindow();
 
@@ -196,9 +189,6 @@ function render(p: TaskCardUpdatePayload): void {
   // 收起态先行落账：圆钮样式与活跃数始终即时刷新（收起时 tick 到达也更新）
   const wasCollapsed = pageCollapsed;
   pageCollapsed = p.collapsed;
-  if (pageCollapsed !== wasCollapsed) {
-    logLine(`[taskcard] render collapsed ${wasCollapsed}→${pageCollapsed} entries=${p.entries.length}`);
-  }
   activeCount = p.entries.filter((e) => e.mode === "running").length;
   toggleBtn.classList.toggle("collapsed", pageCollapsed);
   countEl.textContent = String(activeCount);
@@ -332,18 +322,12 @@ function render(p: TaskCardUpdatePayload): void {
       }, COLLAPSE_ANIM_MS);
     }
   } else if (pageCollapsed) {
-    logLine(`[taskcard] collapsed render (already) entries=${p.entries.length}`);
     // 已是收起态（含隐藏后复现）：直接按收起尺寸
     if (shrinkTimer !== null) {
       window.clearTimeout(shrinkTimer);
       shrinkTimer = null;
     }
     setSizeTo(collapsedH);
-    logLine(
-      `[taskcard] dump: win=${window.innerWidth}x${window.innerHeight} ` +
-        `stack=${stackEl.offsetHeight} stackChildren=${stackEl.querySelectorAll(".task-card").length} ` +
-        `wrap=${Math.round(wrapEl.getBoundingClientRect().height)} collapsed=${pageCollapsed}`,
-    );
   } else {
     // 展开态（含刚展开）：立刻扩窗，卡片在扩好的窗内过渡展开
     if (shrinkTimer !== null) {
@@ -354,11 +338,6 @@ function render(p: TaskCardUpdatePayload): void {
   }
   startHotPoll();
   void updateHot(); // 光标已在热区上时立刻点亮，不等首个轮询周期
-  logLine(
-    `[taskcard] geom: win=${window.innerWidth}x${window.innerHeight} ` +
-      `stack=${stackEl.offsetHeight}/${stackEl.style.height} kept=${kept}/${p.entries.length} ` +
-      `toggle=${toggleBtn.getBoundingClientRect().top.toFixed(0)} collapsed=${pageCollapsed} shown=${shown}`,
-  );
 }
 
 void listen<TaskCardUpdatePayload>("task-card-update", (e) => {
@@ -378,7 +357,6 @@ stackEl.addEventListener("click", (ev) => {
 
 // 圆钮：只发翻转回执，收起态归 pet 裁决（状态单向）
 toggleBtn.addEventListener("click", () => {
-  logLine("[taskcard] toggle clicked");
   emit("task-card-toggle", {}).catch(
     (err: unknown) => console.error("task-card-toggle emit failed:", err),
   );
