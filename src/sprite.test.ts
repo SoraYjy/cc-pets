@@ -163,3 +163,20 @@ describe("resolveSheetPath", () => {
     );
   });
 });
+
+describe("frameAt startCol", () => {
+  const swish: AnimationDef = { name: "swish", row: 0, frames: 2, fps: 2, loop: true, startCol: 1 };
+  const blink: AnimationDef = { name: "blink", row: 0, frames: 1, fps: 2, loop: false, startCol: 3 };
+  it("offsets loop columns by startCol", () => {
+    expect(frameAt(swish, 0)).toBe(1); // frame 0 + startCol 1
+    expect(frameAt(swish, 600)).toBe(2); // frame 1 + 1
+    expect(frameAt(swish, 1100)).toBe(1); // frame 2 取模回 0 + 1
+  });
+  it("clamps one-shot and offsets by startCol", () => {
+    expect(frameAt(blink, 0)).toBe(3);
+    expect(frameAt(blink, 10_000)).toBe(3); // 单帧钳制
+  });
+  it("defaults to 0 when startCol absent", () => {
+    expect(frameAt({ name: "idle", row: 0, frames: 4, fps: 3, loop: true }, 0)).toBe(0);
+  });
+});

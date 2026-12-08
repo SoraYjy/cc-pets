@@ -2,7 +2,7 @@
   "id": "lynn",
   "displayName": "Lynn",
   "description": "Lynn official spritesheet, imported from the generated cat grid image by scripts/import_generated_sheet.py",
-  "spriteVersionNumber": 3,
+  "spriteVersionNumber": 4,
   "spritesheetPath": "spritesheet.png",
   "skins": {
     "default": {
@@ -19,11 +19,27 @@
   "columns": 8,
   "animations": [
     {
-      "name": "idle",
+      "name": "idle-still",
       "row": 0,
-      "frames": 4,
-      "fps": 3,
+      "frames": 1,
+      "fps": 1,
       "loop": true
+    },
+    {
+      "name": "blink",
+      "row": 0,
+      "startCol": 3,
+      "frames": 1,
+      "fps": 2,
+      "loop": false
+    },
+    {
+      "name": "swish",
+      "row": 0,
+      "startCol": 1,
+      "frames": 2,
+      "fps": 3,
+      "loop": false
     },
     {
       "name": "working",
