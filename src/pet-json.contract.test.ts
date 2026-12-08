@@ -27,7 +27,7 @@ function anim(name: string): AnimDefJson {
 }
 
 describe("pet.json contract", () => {
-  it("bumps spriteVersionNumber to 4 (cache bust for the new anim table)", () => {
+  it("marks anim-table format revision 4 (no runtime cache consumer; format marker only)", () => {
     expect(pet.spriteVersionNumber).toBe(4);
   });
 

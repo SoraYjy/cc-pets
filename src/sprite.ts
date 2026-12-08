@@ -37,6 +37,49 @@ export function decideCursorIgnore(
   return busy ? false : alpha < threshold;
 }
 
+// 全帧并集蒙版（形象动作 v2，评审 I-1 修）：hover 信号的帧稳定性问题——
+// 生成帧轮廓有 1-3px 漂移（尾巴/爪子位置），活帧 alpha 会让静止光标跨阈值
+// 翻转 → 伪上升沿 → 挥手连播。并集 = 格内同一像素位取全部 cell 的 max
+// alpha，结果只与「这一位在任一帧是否属于猫身」有关，与正在播哪帧无关。
+// 返回 cellW×cellH 的 alpha-only 数组（格内行主序）。
+export function buildUnionAlpha(
+  data: Uint8ClampedArray | Uint8Array,
+  sheetW: number,
+  cellW: number,
+  cellH: number,
+): Uint8ClampedArray {
+  const totalPx = data.length / 4;
+  const cols = Math.floor(sheetW / cellW);
+  const rows = Math.floor(totalPx / sheetW / cellH);
+  const union = new Uint8ClampedArray(cellW * cellH);
+  for (let cy = 0; cy < cellH; cy++) {
+    for (let cx = 0; cx < cellW; cx++) {
+      let max = 0;
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const a = data[((r * cellH + cy) * sheetW + (c * cellW + cx)) * 4 + 3];
+          if (a > max) max = a;
+        }
+      }
+      union[cy * cellW + cx] = max;
+    }
+  }
+  return union;
+}
+
+// hover 边沿裁决（评审 I-2 修）：手势（按压/拖拽）期间 hover 态冻结——
+// 按下把 hovering 压低、松手即伪「进入」，每次点击松手都会挥一次。仅
+// 非手势的真实采样才允许翻转；rising 标记进入沿（供测试与调用方语义）。
+export function decideHover(
+  gesturing: boolean,
+  hovering: boolean,
+  onBody: boolean,
+): { hovering: boolean; rising: boolean } {
+  if (gesturing) return { hovering, rising: false };
+  if (onBody !== hovering) return { hovering: onBody, rising: onBody };
+  return { hovering, rising: false };
+}
+
 // 皮肤内「真实猫头」顶部留白（「拉不到顶」实修）：精灵格顶到该皮肤实际
 // 不透明像素的最小距离（cell 像素、zoom=1 口径），跨全部帧取最小——钳制
 // 线贴真实猫头而非格顶，皮肤内留白不再吃掉贴顶高度。全透明数据 → 0。

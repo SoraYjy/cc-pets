@@ -143,7 +143,7 @@ alwaysOnTop: true, skipTaskbar: true, resizable: false
 ## 5. 首版状态机
 
 1. 每 2s 轮询 `~/.claude/sessions/*.json`（剔除自身 spawn 的 pid，剔除僵尸条目）；
-2. 存在 `status: "busy"` 的 session → working 动画；全部 idle → idle 动画；
+2. 存在 `status: "busy"` 的 session → working 动画；全部 idle → 静止定格待机（静中微动）；
 3. 某 session 的 transcript 出现 `turn_duration` 系统行 → done 动画 + 系统通知 + 气泡展示结果摘要；
 4. 点击宠物 → 打开对话气泡 → 向自有 claude 常驻进程发消息，流式渲染回复。
 

@@ -20,7 +20,7 @@
 | --- | --- | --- |
 | `id` | string | 宠物唯一标识，如 `lynn`。 |
 | `displayName` | string | 展示名称，界面上显示用。 |
-| `spriteVersionNumber` | number | spritesheet 版本号，图片内容变更时递增，用于缓存失效。 |
+| `spriteVersionNumber` | number | 动画表/图格式修订标记，内容变更时递增（运行时无缓存消费者，仅作版本标记）。 |
 | `spritesheetPath` | string | spritesheet 图片路径，如 `assets/pet/spritesheet.png`。 |
 | `cellWidth` | number | 单元格宽度，固定 192。 |
 | `cellHeight` | number | 单元格高度，固定 208。 |
@@ -32,20 +32,25 @@
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `name` | string | 动画状态名，如 `idle`。 |
+| `name` | string | 动画状态名。 |
 | `row` | number | 该状态在 spritesheet 中占用的行号（从 0 开始计数）。 |
-| `frames` | number | 该状态的帧数，从该行第 1 格起连续占用。 |
+| `startCol` | number | 可选，子帧起始列（缺省 0）：从该行中段取帧（如 `blink` 只取第 1 行第 4 格）。多个动画可共用一行。 |
+| `frames` | number | 该状态的帧数，从 `startCol` 格起连续占用。 |
 | `fps` | number | 播放帧率（帧每秒）。 |
-| `loop` | boolean | 是否循环播放；`false` 表示单次播完（播完停留末帧）。 |
+| `loop` | boolean | 是否循环播放；`false` 表示单次播完（播完停留末帧）。单帧循环 = 静止定格（播放器不起动画链）。 |
 
-### 3. 首版动画表
+### 3. 动画表（2026-12 形象动作轮更新）
 
-| 状态 | row | frames | fps | loop | 说明 |
-| --- | --- | --- | --- | --- | --- |
-| `idle` | 0 | 4 | 3 | 是 | 待机呼吸循环。 |
-| `working` | 1 | 8 | 6 | 是 | 工作中循环。 |
-| `done` | 2 | 4 | 4 | 否 | 完成，单次播完。 |
-| `wave` | 3 | 4 | 5 | 否 | 打招呼，单次播完。 |
+| 状态 | row | startCol | frames | fps | loop | 说明 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `idle-still` | 0 | — | 1 | 1 | 是 | 静止定格（坐姿第 1 格），空闲待机。 |
+| `blink` | 0 | 3 | 1 | 2 | 否 | 眨眼微动 ~0.5s（第 1 行第 4 格）。 |
+| `swish` | 0 | 1 | 2 | 3 | 否 | 摆尾微动 ~0.7s（第 1 行第 2-3 格）。 |
+| `working` | 1 | — | 8 | 6 | 是 | 工作中循环。 |
+| `done` | 2 | — | 4 | 4 | 否 | 完成，单次播完。 |
+| `wave` | 3 | — | 4 | 5 | 否 | 打招呼，单次播完。 |
+
+首版为 `idle`（row 0 全 4 帧 @3fps 循环，待机呼吸）；形象动作轮改为「静止 + 静中微动」后删除，row 0 由 `idle-still`/`blink`/`swish` 以 `startCol` 子帧共用。
 
 ## 二、Lynn 官方形象 prompt
 
@@ -59,7 +64,7 @@
 
 1. **官方图 = 定妆照**。按第二节 prompt 生成的官方图是 Lynn 的「定妆照」，用来确立人设外观：配色、发型、猫耳、发卡、异色瞳、制服等细节均以此为准。
 2. **转 spritesheet 需按第一节规格产出逐帧图**。定妆照不能直接当 spritesheet 用；正式制作时需依据定稿形象绘制逐帧动画图，严格满足：每个状态独占一行、每格 192×208、8 列网格、PNG 带 alpha、背景透明。绘制时注意**帧间只动该动的部位**（例如 idle 只做呼吸与猫耳微动、wave 只动手臂），其余部位逐像素保持不动，避免整体抖动。
-3. **占位版与正式版替换**。当前 `assets/pet/spritesheet.png` 是正式版，由 `scripts/import_generated_sheet.py` 从大模型生成的猫猫网格图（源图 `/Users/sora/Downloads/test-cat.jpg`）导入生成；勿重跑 `scripts/render_placeholder_pet.py`，它会把 spritesheet 覆盖回银灰卡通小猫占位版。只要正式版的动画状态与帧数和第一节首版动画表一致，`pet.json` 的 `animations` 无需改动；若有增删状态或调整帧数，再同步更新 `pet.json` 并递增 `spriteVersionNumber`。
+3. **占位版与正式版替换**。当前 `assets/pet/spritesheet.png` 是正式版，由 `scripts/import_generated_sheet.py` 从大模型生成的猫猫网格图（源图 `/Users/sora/Downloads/test-cat.jpg`）导入生成；勿重跑 `scripts/render_placeholder_pet.py`，它会把 spritesheet 覆盖回银灰卡通小猫占位版。只要正式版的动画状态与帧数和第一节动画表一致，`pet.json` 的 `animations` 无需改动；若有增删状态或调整帧数，再同步更新 `pet.json` 并递增 `spriteVersionNumber`。绘制时注意**帧间轮廓漂移控制在最小**（生成帧的 1-3px 整体位移会让逐帧视觉发虚）——hover 命中读全帧并集蒙版，轮廓漂移不影响交互，但影响观感。
 
 ## 四、v1.2 多皮肤
 

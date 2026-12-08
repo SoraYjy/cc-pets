@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  buildUnionAlpha,
   cellTopWhitespace,
   decideCursorIgnore,
+  decideHover,
   frameAt,
   offsetFor,
   resolveSheetPath,
@@ -176,7 +178,61 @@ describe("frameAt startCol", () => {
     expect(frameAt(blink, 0)).toBe(3);
     expect(frameAt(blink, 10_000)).toBe(3); // 单帧钳制
   });
+
+  it("clamps a real-shape one-shot (two frames + startCol)", () => {
+    // pet.json 里 swish 的真实形状：row0、startCol 1、2 帧单次——超时钳到
+    // 末帧（startCol 1 + frame 1 = 绝对列 2），不越界到 wave 行。
+    const swishOneShot: AnimationDef = { name: "swish", row: 0, frames: 2, fps: 3, loop: false, startCol: 1 };
+    expect(frameAt(swishOneShot, 0)).toBe(1);
+    expect(frameAt(swishOneShot, 10_000)).toBe(2);
+  });
   it("defaults to 0 when startCol absent", () => {
     expect(frameAt({ name: "idle", row: 0, frames: 4, fps: 3, loop: true }, 0)).toBe(0);
+  });
+});
+
+describe("buildUnionAlpha", () => {
+  // 全帧并集蒙版（评审 I-1 修）：hover 信号必须帧稳定——生成帧轮廓有 1-3px
+  // 漂移，活帧 alpha 会让静止光标跨阈值翻转产生伪上升沿 → 挥手连播。
+  // 并集 = 格内同一像素位取全部 cell 的 max alpha，与正在播哪帧无关。
+  it("takes the max alpha across all cells per cell-local pixel", () => {
+    // sheetW=4、cellW=2（每 cell 2 像素宽）、cellH=1（2 行）→ 4 cell。
+    // 点亮：cell(0,0) 的格内左像素、cell(0,1) 的格内右像素。并集格内两位
+    // 都该是 255——各被一个 cell 覆盖，其余 cell 全透明不拖低。
+    const data = new Uint8ClampedArray(2 * 4 * 4);
+    data[(0 * 4 + 0) * 4 + 3] = 255; // row0 cell0，格内 x=0
+    data[(0 * 4 + 3) * 4 + 3] = 255; // row0 cell1，格内 x=1
+    const union = buildUnionAlpha(data, 4, 2, 1);
+    expect(union).toEqual(new Uint8ClampedArray([255, 255]));
+  });
+
+  it("is fully transparent when every cell is transparent at that pixel", () => {
+    const data = new Uint8ClampedArray(2 * 4 * 4); // 全透明
+    const union = buildUnionAlpha(data, 4, 2, 1);
+    expect(union).toEqual(new Uint8ClampedArray([0, 0]));
+  });
+});
+
+describe("decideHover", () => {
+  // 手势冻结（评审 I-2 修）：按压/拖拽期间 hover 态原样保持——按下把
+  // hovering 压低、松手即伪「进入」，每次点击松手都会挥一次。冻结 + 仅
+  // 非手势真实采样才翻转。
+  it("freezes hover during gestures regardless of the sample", () => {
+    expect(decideHover(true, true, false)).toEqual({ hovering: true, rising: false });
+    expect(decideHover(true, false, true)).toEqual({ hovering: false, rising: false });
+    expect(decideHover(true, true, true)).toEqual({ hovering: true, rising: false });
+  });
+
+  it("flips and reports a rising edge on genuine non-gesture entry", () => {
+    expect(decideHover(false, false, true)).toEqual({ hovering: true, rising: true });
+  });
+
+  it("flips with no rising edge on genuine leave", () => {
+    expect(decideHover(false, true, false)).toEqual({ hovering: false, rising: false });
+  });
+
+  it("holds steady when the sample agrees with the current state", () => {
+    expect(decideHover(false, true, true)).toEqual({ hovering: true, rising: false });
+    expect(decideHover(false, false, false)).toEqual({ hovering: false, rising: false });
   });
 });

@@ -103,6 +103,7 @@ describe("decidePetAnim — ambient micro-motion", () => {
   it("suppresses micro while hidden", () => {
     const d = decidePetAnim(inputs({ microDue: true, hidden: true }), NOW);
     expect(d.play).toBeNull();
+    expect(d.nextMicroAt).toBe(0); // 无 play 即不重排（调用方保持原时钟）
   });
 
   it("suppresses micro while working", () => {
@@ -111,6 +112,7 @@ describe("decidePetAnim — ambient micro-motion", () => {
       NOW,
     );
     expect(d.play).toBeNull();
+    expect(d.nextMicroAt).toBe(0);
   });
 
   it("suppresses micro while an event one-shot is playing", () => {
@@ -119,6 +121,7 @@ describe("decidePetAnim — ambient micro-motion", () => {
       NOW,
     );
     expect(d.play).toBeNull();
+    expect(d.nextMicroAt).toBe(0);
   });
 
   it("rising edge wins over a due micro in the same tick", () => {
@@ -139,8 +142,10 @@ describe("decidePetAnim — base switch", () => {
   });
 
   it("defers to the one-shot fallback when busy flips during a micro", () => {
+    // busy 已翻 true（base 应为 working），但 blink 单次还在播 → 不归位，
+    // 播完由回落机制落 baseOf()。
     const d = decidePetAnim(
-      inputs({ currentAnim: "blink", currentIsOneShot: true }),
+      inputs({ busy: true, currentAnim: "blink", currentIsOneShot: true }),
       NOW,
     );
     expect(d.play).toBeNull();
