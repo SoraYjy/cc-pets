@@ -1,8 +1,10 @@
 // pet.json 数据契约钉（形象动作 v2）：动画表是全项目的字符串真相——
 // main.ts 的 playAnimation 名字、pet-anim.ts 的 base 常量都指向这里的键。
-// 本测试用 fs 直读资产文件，任何手滑（删错/改错参数）当场红。
-import { readFileSync } from "node:fs";
+// 静态 import（resolveJsonModule）——tsc 原生类型检查，Vite 原生打包，
+// 不引 node:fs（前端 tsconfig 无 @types/node）。手滑（删错/改错参数）当场红。
 import { describe, expect, it } from "vitest";
+
+import petJson from "../assets/pet/pet.json";
 
 interface AnimDefJson {
   name: string;
@@ -13,9 +15,7 @@ interface AnimDefJson {
   startCol?: number;
 }
 
-const pet = JSON.parse(
-  readFileSync(new URL("../assets/pet/pet.json", import.meta.url), "utf8"),
-) as {
+const pet = petJson as unknown as {
   spriteVersionNumber: number;
   animations: AnimDefJson[];
 };

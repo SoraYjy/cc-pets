@@ -203,7 +203,7 @@ function errorText(err: unknown): string {
 
 // Exactly one rAF chain runs at a time: each play() bumps rafToken so the
 // previous chain stops on its next frame. One-shot animations (wave/done)
-// fall back to the current session animation (idle/working) when finished.
+// fall back to the current base animation (idle-still/working) when finished.
 let petEl: HTMLDivElement | null = null;
 let anims: AnimationDef[] = [];
 let rafToken = 0;
@@ -213,10 +213,15 @@ let rafId: number | null = null;
 // True while the loop is canceled by a hidden page — the resume path only
 // restarts a loop it actually paused (never injects a spurious play pre-init).
 let loopPausedByHidden = false;
-let sessionAnimName = "idle"; // driven by session-status events
+// session working（session-status 事件）：base 动画经 baseOf() 派生，
+// 不再直接持有动画名（形象动作 v2：裁决在 pet-anim.ts，Task 4 接管编排）。
+let busy = false;
 // The animation the live chain is playing — the restart point when the page
 // becomes visible again (elapsed re-bases at 0 there).
-let currentAnimName = "idle";
+let currentAnimName = "idle-still";
+// base 动画名：busy → working 循环；空闲 → idle-still 定格（单帧 loop，
+// 播放器按「静止=无链」特例处理）。
+const baseOf = (): string => (busy ? "working" : "idle-still");
 // The sprite cell currently on screen (alpha hit testing reads this).
 let curFrame = { row: 0, col: 0 };
 // v1.2 Task 2 自检计数器：真实 style 写入次数（60s 汇报一次到 debug.log）。
@@ -229,6 +234,18 @@ function playAnimation(name: string): void {
     return;
   }
   currentAnimName = name;
+  // 静止态特例（形象动作 v2）：单帧 loop = 画一帧就走，**不起 rAF 链**——
+  // 静止零开销（原 idle 循环 ≈180 次样式写入/分钟）。bump token 杀旧链
+  // （旧链 pending 回调下一拍撞 token 检查自灭），无链可排 → visibilitychange
+  // 恢复对无链态是 no-op（loopPausedByHidden 不置位）。
+  if (anim.loop && anim.frames === 1) {
+    const frame = { row: anim.row, col: anim.startCol ?? 0 };
+    petEl.style.backgroundPosition = offsetFor(anim.row, frame.col);
+    curFrame = frame;
+    spriteWriteCount++;
+    rafToken++;
+    return;
+  }
   const token = ++rafToken;
   const durationMs = anim.loop ? Infinity : (anim.frames / anim.fps) * 1000;
   let start: number | null = null;
@@ -240,7 +257,7 @@ function playAnimation(name: string): void {
     if (start === null) start = now;
     const elapsed = now - start;
     if (elapsed >= durationMs) {
-      playAnimation(sessionAnimName); // one-shot finished → session state
+      playAnimation(baseOf()); // one-shot finished → base state
       return;
     }
     const col = frameAt(anim, elapsed);
@@ -496,8 +513,8 @@ let latestSessions: SessionsSnapshotPayload | null = null;
 
 function setupListeners(): void {
   void listen<SessionStatusPayload>("session-status", (e) => {
-    sessionAnimName = e.payload.working ? "working" : "idle";
-    playAnimation(sessionAnimName);
+    busy = e.payload.working;
+    playAnimation(baseOf());
   });
 
   // ⚙ 大小滑杆（acceptance-fix-12）：chat 窗 input 即时 emit，pet 实时缩放
@@ -1677,7 +1694,7 @@ async function mountPet(petSkin?: string): Promise<void> {
     void loadAlphaMask(sheet);
   }
 
-  playAnimation(sessionAnimName); // 重启精灵动画（换肤即时生效）
+  playAnimation(baseOf()); // 重启精灵动画（换肤即时生效）
 }
 
 setupGlobalErrorHooks();
