@@ -37,6 +37,7 @@ import {
   type ActiveCompletion,
 } from "./taskcard-state";
 import { computePlacement } from "./placement";
+import { decidePetAnim, MICRO_MAX_MS, MICRO_MIN_MS } from "./pet-anim";
 
 const PET_BASE = "/pet";
 const CELL_W = 192;
@@ -276,6 +277,57 @@ function playAnimation(name: string): void {
   rafId = requestAnimationFrame(tick);
 }
 
+// ===== 形象动作 v2 编排：petAnimTick（唯一会 playAnimation 的决策入口）=====
+
+// 模块态：hover（光标压猫身，由 startCursorPoll 的 alpha 轮询喂边沿）与
+// 微动时钟。nextMicroAt 初值 MAX_SAFE_INTEGER——pet.json 载入前不微动。
+let hovering = false;
+let prevHovering = false;
+let nextMicroAt = Number.MAX_SAFE_INTEGER;
+let microPollTimer: number | null = null;
+
+const randMicroDelay = (): number =>
+  MICRO_MIN_MS + Math.random() * (MICRO_MAX_MS - MICRO_MIN_MS);
+
+const isOneShot = (name: string): boolean =>
+  anims.find((a: AnimationDef) => a.name === name)?.loop === false;
+
+// 每 tick 把模块态翻译成 decidePetAnim 入参（随机数在此掷，函数保持确定
+// 性）。同步、幂等：无事发生时 decision.play = null，重复调用零副作用。
+function petAnimTick(): void {
+  const now = Date.now();
+  const d = decidePetAnim(
+    {
+      busy,
+      hovering,
+      prevHovering,
+      currentAnim: currentAnimName,
+      currentIsOneShot: isOneShot(currentAnimName),
+      microChoice: Math.random() < 0.5 ? "blink" : "swish",
+      microDue: now >= nextMicroAt,
+      hidden: document.hidden,
+      nextDelayMs: randMicroDelay(),
+    },
+    now,
+  );
+  prevHovering = hovering;
+  if (d.play !== null) {
+    playAnimation(d.play);
+  }
+  // 仅 wave/micro 携带重排时刻（>0）；base 归位的 play 携带 0，不得采
+  // ——否则 busy 翻转会把时钟砸归零，下一拍冒一次多余微动（Ruling）。
+  if (d.nextMicroAt > 0) {
+    nextMicroAt = d.nextMicroAt;
+  }
+}
+
+// 微动调度：1s 心跳喂 tick（到期与否由 decidePetAnim 判，顺带自愈 base
+// 漂移）。幂等启动，换肤/蒙版重载不叠加。
+function startMicroPoll(): void {
+  if (microPollTimer !== null) return;
+  microPollTimer = window.setInterval(petAnimTick, 1000);
+}
+
 // ===== Sprite loop pause (v1.2 Task 2, document.hidden) =====
 
 // Hidden → cancel the pending frame: WebKit already stops firing rAF for
@@ -298,6 +350,7 @@ function onVisibilityChange(): void {
     loopPausedByHidden = false;
     debug("sprite loop resumed (visible) — elapsed re-based", 5000);
     playAnimation(currentAnimName);
+    petAnimTick(); // 补拍隐藏期到期的微动（decidePetAnim 的 hidden 抑制已解除）
   }
 }
 
@@ -361,6 +414,7 @@ async function loadAlphaMask(url: string = `${PET_BASE}/spritesheet.png`): Promi
     // 真实猫头留白（拖拽贴顶用）：随皮肤重解码一起更新，蒙版失败保持 0。
     cellHeadGapPx = cellTopWhitespace(sheetAlpha, SHEET_W, CELL_H, ALPHA_THRESHOLD);
     startCursorPoll(); // 蒙版就绪，恒定轮询上线（幂等，换肤重解码不会叠加）
+    startMicroPoll(); // 微动心跳上线（幂等，同上）
   } catch (err) {
     // No mask → hit testing stays off entirely (window behaves as before).
     showDebug(`alpha mask load failed: ${errorText(err)}`);
@@ -422,9 +476,19 @@ function startCursorPoll(): void {
   if (cursorPollTimer !== null) return;
   cursorPollTimer = window.setInterval(() => {
     void (async () => {
-      const busy = pointerPressed || dragging;
-      const ignore = decideCursorIgnore(await probeCursorAlpha(), busy, ALPHA_THRESHOLD);
+      // gesturing（原 busy 局部名）：模块级 busy 已是 session working 语义
+      // （baseOf/petAnimTick），改名避免同文件双「busy」歧义。
+      const gesturing = pointerPressed || dragging;
+      const alpha = await probeCursorAlpha();
+      const ignore = decideCursorIgnore(alpha, gesturing, ALPHA_THRESHOLD);
       setIgnoreMouse(ignore);
+      // hover 边沿（形象动作 v2）：光标压猫身 = alpha 过阈值且非手势中
+      // ——拖拽/按压全程 hovering 恒 false，绝不挥手（design 反目标）。
+      const onBody = !gesturing && alpha >= ALPHA_THRESHOLD;
+      if (onBody !== hovering) {
+        hovering = onBody;
+        petAnimTick();
+      }
     })().catch((err: unknown) => {
       // Fail open: any probe failure returns the window to clickable.
       console.error("cursor poll failed:", err);
@@ -514,7 +578,7 @@ let latestSessions: SessionsSnapshotPayload | null = null;
 function setupListeners(): void {
   void listen<SessionStatusPayload>("session-status", (e) => {
     busy = e.payload.working;
-    playAnimation(baseOf());
+    petAnimTick(); // 裁决归 pet-anim：base 归位 / one-shot 让位回落机制
   });
 
   // ⚙ 大小滑杆（acceptance-fix-12）：chat 窗 input 即时 emit，pet 实时缩放
@@ -1139,7 +1203,7 @@ async function openChatWindow(): Promise<void> {
 // reopen). An open bubble is now closed by the click; a closed one opens.
 async function onClickPet(): Promise<void> {
   debug("pet clicked");
-  playAnimation("wave");
+  // 打招呼卸任（形象动作 v2）：点击只开关聊天窗；表情归悬浮挥手（pet-anim）。
   let existing: WebviewWindow | null = null;
   try {
     existing = await WebviewWindow.getByLabel(CHAT_LABEL);
@@ -1694,6 +1758,7 @@ async function mountPet(petSkin?: string): Promise<void> {
     void loadAlphaMask(sheet);
   }
 
+  nextMicroAt = Date.now() + randMicroDelay(); // 载入/换肤后重排微动时钟
   playAnimation(baseOf()); // 重启精灵动画（换肤即时生效）
 }
 
