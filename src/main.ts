@@ -23,8 +23,10 @@ import {
 } from "./format";
 import { pushCapped, type ChatEntry } from "./history";
 import {
+  buildUnionAlpha,
   cellTopWhitespace,
   decideCursorIgnore,
+  decideHover,
   frameAt,
   loadPet,
   offsetFor,
@@ -364,7 +366,7 @@ function setupSpriteLifecycle(): void {
 // actual style-write count lands in debug.log (NOT on the debug line) and the
 // counter resets. Expected shape: before = one write per rAF tick (≈3600/min
 // at 60Hz, ≈7200/min on 120Hz ProMotion); after = frame changes only
-// (fps × 60 — idle ≈180/min, working ≈360/min, near-zero while hidden).
+// (fps × 60 — idle 静止无链 ≈0（形象动作 v2），working ≈360/min，微动偶发，hidden ≈0).
 const SPRITE_WRITE_REPORT_INTERVAL_MS = 60_000;
 
 function setupSpriteWriteTelemetry(): void {
@@ -385,6 +387,10 @@ function setupSpriteWriteTelemetry(): void {
 const ALPHA_THRESHOLD = 16; // 0–255; below → transparent → ignore mouse
 
 let sheetAlpha: Uint8ClampedArray | null = null; // RGBA of the whole sheet
+// 全帧并集蒙版（格内 alpha-only，buildUnionAlpha 产物）：hover 信号专用
+// ——帧稳定（评审 I-1），与正在播哪帧无关；点击穿透仍读活帧 sheetAlpha
+// （既有验收行为，v1.3 起）。蒙版解码失败保持 null → hover 恒命中（255）。
+let sheetUnionAlpha: Uint8ClampedArray | null = null;
 let alphaMaskUrl: string | null = null; // sheet the mask was decoded from
 let ignoringMouse = false;
 let dragging = false; // hoisted so the hit-test probe can pin non-ignore
@@ -410,11 +416,11 @@ async function loadAlphaMask(url: string = `${PET_BASE}/spritesheet.png`): Promi
     if (!ctx) throw new Error("2d context unavailable");
     ctx.drawImage(bitmap, 0, 0);
     sheetAlpha = ctx.getImageData(0, 0, SHEET_W, SHEET_H).data;
+    sheetUnionAlpha = buildUnionAlpha(sheetAlpha, SHEET_W, CELL_W, CELL_H);
     alphaMaskUrl = url;
     // 真实猫头留白（拖拽贴顶用）：随皮肤重解码一起更新，蒙版失败保持 0。
     cellHeadGapPx = cellTopWhitespace(sheetAlpha, SHEET_W, CELL_H, ALPHA_THRESHOLD);
     startCursorPoll(); // 蒙版就绪，恒定轮询上线（幂等，换肤重解码不会叠加）
-    startMicroPoll(); // 微动心跳上线（幂等，同上）
   } catch (err) {
     // No mask → hit testing stays off entirely (window behaves as before).
     showDebug(`alpha mask load failed: ${errorText(err)}`);
@@ -441,6 +447,21 @@ function alphaAt(wx: number, wy: number): number {
   return sheetAlpha[(py * SHEET_W + px) * 4 + 3];
 }
 
+// hover 专用：同一逆变换，但读全帧并集蒙版（格内坐标，无 curFrame 偏移）
+// ——帧稳定，静止光标不因帧轮廓漂移产生伪上升沿（评审 I-1）。点击穿透
+// （alphaAt）继续读活帧：忽略判定属 v1.3 验收行为，本轮不动。
+function unionAlphaAt(wx: number, wy: number): number {
+  if (!sheetUnionAlpha) return 255; // no mask → treat everything as opaque
+  const lx = CELL_W / 2 + (wx - ELEM_X - CELL_W / 2) / petZoom;
+  const ly = CELL_H + (wy - (ELEM_Y + elemYShift) - CELL_H) / petZoom;
+  const fx = lx / CELL_W;
+  const fy = ly / CELL_H;
+  if (fx < 0 || fx >= 1 || fy < 0 || fy >= 1) return 0;
+  const px = Math.min(CELL_W - 1, Math.floor(fx * CELL_W));
+  const py = Math.min(CELL_H - 1, Math.floor(fy * CELL_H));
+  return sheetUnionAlpha[py * CELL_W + px];
+}
+
 // ⚙ 大小滑杆 / 启动设置（acceptance-fix-12）：transform: scale() 以
 // bottom-center 为原点——脚贴同一地面线、水平中心不漂（合成器路径，无重排）。
 // 命中映射（alphaAt）读同一 petZoom，缩放后点击穿透仍贴合猫体。
@@ -451,18 +472,20 @@ function applyPetZoom(z: number): void {
   }
 }
 
-// One global-cursor probe → window-logical coords → sprite alpha. 255 when
-// the mask isn't loaded yet (poll then keeps the window clickable, same as
-// the pre-mask default).
-async function probeCursorAlpha(): Promise<number> {
-  if (!sheetAlpha) return 255;
+// One global-cursor probe → window-logical coords → 两个 alpha：live（活帧，
+// 点击穿透用）与 hover（全帧并集，挥手信号用——评审 I-1）。255 when masks
+// aren't loaded yet (poll then keeps the window clickable, same as the
+// pre-mask default)。
+async function probeAlphas(): Promise<{ live: number; hover: number }> {
   const win = getCurrentWindow();
   const [cursor, origin, sf] = await Promise.all([
     cursorPosition(),
     win.outerPosition(),
     win.scaleFactor(),
   ]);
-  return alphaAt((cursor.x - origin.x) / sf, (cursor.y - origin.y) / sf);
+  const wx = (cursor.x - origin.x) / sf;
+  const wy = (cursor.y - origin.y) / sf;
+  return { live: alphaAt(wx, wy), hover: unionAlphaAt(wx, wy) };
 }
 
 // 全局光标轮询（恒定运行，蒙版就绪后启动，双向翻转）：macOS 只给 key 窗口
@@ -479,15 +502,16 @@ function startCursorPoll(): void {
       // gesturing（原 busy 局部名）：模块级 busy 已是 session working 语义
       // （baseOf/petAnimTick），改名避免同文件双「busy」歧义。
       const gesturing = pointerPressed || dragging;
-      const alpha = await probeCursorAlpha();
-      const ignore = decideCursorIgnore(alpha, gesturing, ALPHA_THRESHOLD);
+      const { live, hover } = await probeAlphas();
+      const ignore = decideCursorIgnore(live, gesturing, ALPHA_THRESHOLD);
       setIgnoreMouse(ignore);
-      // hover 边沿（形象动作 v2）：光标压猫身 = alpha 过阈值且非手势中
-      // ——拖拽/按压全程 hovering 恒 false，绝不挥手（design 反目标）。
-      const onBody = !gesturing && alpha >= ALPHA_THRESHOLD;
-      if (onBody !== hovering) {
-        hovering = onBody;
-        petAnimTick();
+      // hover 边沿（形象动作 v2）：unionAlphaAt 全帧并集（帧稳定，I-1 修）
+      // + decideHover 手势冻结（按压/拖拽不重置 hover 态——否则松手伪
+      // 「进入」，每次点击松手都挥一次，I-2 修）。
+      const t = decideHover(gesturing, hovering, hover >= ALPHA_THRESHOLD);
+      if (t.hovering !== hovering) {
+        hovering = t.hovering;
+        petAnimTick(); // 落沿也要 tick：prevHovering 随拍同步，进入沿才有效
       }
     })().catch((err: unknown) => {
       // Fail open: any probe failure returns the window to clickable.
@@ -1759,6 +1783,7 @@ async function mountPet(petSkin?: string): Promise<void> {
   }
 
   nextMicroAt = Date.now() + randMicroDelay(); // 载入/换肤后重排微动时钟
+  startMicroPoll(); // 微动心跳上线（幂等；不依赖蒙版解码成功——评审 M-1，失败不得成雕像）
   playAnimation(baseOf()); // 重启精灵动画（换肤即时生效）
 }
 
