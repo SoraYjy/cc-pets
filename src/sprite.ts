@@ -4,11 +4,15 @@ export interface AnimationDef {
   frames: number;
   fps: number;
   loop: boolean;
+  /** 子帧动画起始列（缺省 0）：从行中段取帧（blink=row0 f3、swish=row0 f1-2）。
+   * frameAt 返回绝对列号——调用点 offsetFor 与 alpha 蒙版（整图）直读即正确。 */
+  startCol?: number;
 }
 
 export function frameAt(anim: AnimationDef, elapsedMs: number): number {
   const frame = Math.floor((elapsedMs / 1000) * anim.fps);
-  return anim.loop ? frame % anim.frames : Math.min(frame, anim.frames - 1);
+  const col = anim.loop ? frame % anim.frames : Math.min(frame, anim.frames - 1);
+  return (anim.startCol ?? 0) + col;
 }
 
 // 帧去重判定（v1.2 Task 2 CPU 优化，纯函数）：prev 为 null 表示本链尚未写
