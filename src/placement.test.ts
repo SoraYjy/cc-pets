@@ -101,6 +101,42 @@ describe("computePlacement", () => {
     });
     expect(d.y).toBe(104 - GAP - H); // 104-8-120 = -24 < mon.y → 钳回 0
     expect(d.x).toBe(800 + (288 - W) / 2);
+    expect(d.deckShiftX).toBeUndefined(); // 未传 deckInset → 无平移（兼容钉）
+  });
+
+  it("test_pinned_bottom_window_unclamped_deck_shifts_left_near_right_edge", () => {
+    // 圆钮贴头轮 #2：pet 贴右缘——窗不再横向钳进显示器（透明窗悬挂屏外，
+    // 与纵向 y<0 同款），恒居中于头 → 圆钮钉在头顶；牌堆溢出量转窗内
+    // 平移 deckShiftX 保持内容可见
+    const petX = 1700; // ideal x = 1700+(288-300)/2 = 1694；deckR = 1694+300-16 = 1978 > 1920
+    const d = computePlacement({
+      ...base({ x: petX, y: 0, w: 288 }, 104),
+      pinBottom: true,
+      deckInset: 16,
+    });
+    expect(d.x).toBe(1694); // 不钳（旧实现钳到 1620，圆钮离头）
+    expect(d.deckShiftX).toBe(1920 - 1978); // -58
+  });
+
+  it("test_pinned_bottom_deck_shifts_right_when_window_hangs_off_left", () => {
+    // 拖拽新口径下窗可悬挂左屏外（精灵贴左缘 gap 12 → 窗 x = -36）：
+    // ideal x = -36 + (288-300)/2 = -42；deckL = -42+16 = -26 < 0 → 右移 26
+    const d = computePlacement({
+      ...base({ x: -36, y: 0, w: 288 }, 104),
+      pinBottom: true,
+      deckInset: 16,
+    });
+    expect(d.x).toBe(-42);
+    expect(d.deckShiftX).toBe(26);
+  });
+
+  it("test_pinned_bottom_mid_screen_deck_needs_no_shift", () => {
+    const d = computePlacement({
+      ...base({ x: 800, y: 0, w: 288 }, 104),
+      pinBottom: true,
+      deckInset: 16,
+    });
+    expect(d.deckShiftX).toBe(0);
   });
 
   it("test_pinned_bottom_returns_available_headroom", () => {

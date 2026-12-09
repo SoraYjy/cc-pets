@@ -35,6 +35,9 @@ interface TaskCardUpdatePayload {
   /** 牌堆展示高度上限（逻辑 px；null = 无上限）。放不下的旧卡不渲染，
    * 圆钮活跃数仍报全量——Codex 同款：徽标计数 >= 可见卡数。 */
   maxDeckHeight: number | null;
+  /** 牌堆窗内横向平移（逻辑 px，0 = 无需）：窗悬出屏外时把牌堆推回可见
+   * 区，圆钮（窗中心 = 头顶）不动——pet 侧 placement 算好随 update 下发。 */
+  deckShiftX: number;
 }
 
 const CARD_WIDTH = 300;
@@ -44,7 +47,7 @@ const DECK_INSET_PX = 7; // 牌堆两侧内收：下层卡左右各缩 7px——
 const COLLAPSE_ANIM_MS = 260; // 略大于 css 高度过渡 250ms，动画收尾再缩窗
 const HOT_POLL_MS = 120; // 光标轮询周期（× 与圆钮点亮）
 const TOGGLE_GAP_PX = 10; // 与 taskcard.css #task-toggle margin-top 同步
-const TOGGLE_SIZE_PX = 30; // 与 taskcard.css #task-toggle 尺寸同步
+const TOGGLE_SIZE_PX = 24; // 与 taskcard.css #task-toggle 尺寸同步
 
 const wrapEl = document.getElementById("task-wrap") as HTMLElement;
 const stackEl = document.getElementById("task-stack") as HTMLElement;
@@ -205,6 +208,9 @@ function render(p: TaskCardUpdatePayload): void {
   const pending: Array<{ el: HTMLElement; entry: TaskCardEntryPayload }> = [];
   const collapseStarting = pageCollapsed && !wasCollapsed;
   const remount = !pageCollapsed && wasCollapsed; // 收起→展开：重挂播入场
+  // 牌堆窗内横向平移（圆钮贴头轮 #2）：窗悬出屏外时 pet 算好平移量随
+  // update 下发，#task-stack（relative）整体推移——内容回屏内，圆钮不动。
+  stackEl.style.left = `${p.deckShiftX}px`;
   let kept = 0;
   let maxKeptCardH = 0;
   if (!pageCollapsed || collapseStarting) {

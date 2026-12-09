@@ -240,3 +240,31 @@ describe("drag round trip", () => {
     expect(clamped.y).toBe(raw.y); // y 方向屏内不动
   });
 });
+
+describe("clampDrag sprite-aware horizontal", () => {
+  // Codex 同款（评审圆钮轮 #3）：横向按**精灵**钳——精灵完整留在屏内且与
+  // 屏缘留小间隙就停；窗体透明边可悬挂屏外（旧窗口口径能把猫几乎整只移出）。
+  const B = { x: 0, y: 0, width: 1920, height: 1080 };
+
+  it("stops the sprite a small gap short of the right edge", () => {
+    // 窗 288 宽、精灵侧位 48：窗右可探出屏外，精灵右缘 = 屏右 − 12
+    const pos = clampDrag({ x: 2600, y: 100 }, 288, 312, B, 48, undefined, 48, 12);
+    expect(pos.x).toBe(1920 - 12 - (288 - 48)); // 1668
+  });
+
+  it("mirrors on the left edge", () => {
+    const pos = clampDrag({ x: -800, y: 100 }, 288, 312, B, 48, undefined, 48, 12);
+    expect(pos.x).toBe(12 - 48); // -36：窗左悬挂 36px，精灵左缘 = 12
+  });
+
+  it("keeps window-margin semantics when sprite params absent (compat)", () => {
+    const pos = clampDrag({ x: 2600, y: 100 }, 288, 312, B, 48);
+    expect(pos.x).toBe(1920 - 48);
+  });
+
+  it("converges to midpoint on a screen narrower than sprite + gap", () => {
+    const small = { x: 0, y: 0, width: 100, height: 1080 };
+    const pos = clampDrag({ x: -999, y: 0 }, 288, 312, small, 48, undefined, 48, 12);
+    expect(pos.x).toBe((12 - 48 + (100 - 12 - 240)) / 2); // -94
+  });
+});

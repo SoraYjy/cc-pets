@@ -74,10 +74,27 @@ export function clampDrag(
   bounds: MonitorBounds,
   margin = 48,
   yMin?: number,
+  spriteMarginX?: number, // 精灵左右侧位（物理 px）：提供时横向改按精灵钳
+  edgeGapX = 12, // 精灵与屏缘的小间隙（物理 px，Codex 同款「离一点小空间就停」）
 ): Physical {
   const effMargin = Math.min(margin, winW, winH, bounds.width, bounds.height);
-  const xLo = bounds.x + effMargin - winW; // 窗右缘最多探出左界，留 effMargin 在屏内
-  const xHi = bounds.x + bounds.width - effMargin; // 窗左缘探出右界前至少留 effMargin
+  let xLo: number;
+  let xHi: number;
+  if (spriteMarginX !== undefined) {
+    // 横向按精灵钳（圆钮轮 #3）：精灵完整留在屏内且离屏缘留 gap——窗体
+    // 透明边可悬挂屏外（旧「窗留 margin」口径能把精灵几乎整只移出屏）。
+    // 退化（屏比精灵 + 间隙还窄）→ 两界收敛中点，区间不倒挂。
+    xLo = bounds.x + edgeGapX - spriteMarginX;
+    xHi = bounds.x + bounds.width - edgeGapX - (winW - spriteMarginX);
+    if (xLo > xHi) {
+      const mid = (xLo + xHi) / 2;
+      xLo = mid;
+      xHi = mid;
+    }
+  } else {
+    xLo = bounds.x + effMargin - winW; // 窗右缘最多探出左界，留 effMargin 在屏内
+    xHi = bounds.x + bounds.width - effMargin; // 窗左缘探出右界前至少留 effMargin
+  }
   const yTop = yMin !== undefined ? yMin : bounds.y + effMargin - winH;
   const yBot = bounds.y + bounds.height - effMargin; // 底：至少留 effMargin 可见
   return {

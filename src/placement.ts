@@ -37,6 +37,10 @@ export interface PlacementInput {
    * 出部分被 OS 裁掉，调用方按 availH 裁内容）。气泡/面板不带此位：既有
    * 「下压凑钳制」行为逐行不变。 */
   pinBottom?: boolean;
+  /** 任务卡牌堆的内缩宽（#task-wrap 侧边距，逻辑 px）：pinBottom 正上分支
+   * 横向不钳窗（圆钮恒居中于头）时，牌堆溢出屏外的量转窗内平移 deckShiftX
+   * 返回——牌堆内容始终可见而圆钮不动。未传 = 不算平移（兼容旧调用）。 */
+  deckInset?: number;
 }
 
 export interface Placement {
@@ -45,13 +49,17 @@ export interface Placement {
   /** pinBottom 时返回：所选分支的纵向可用空间（逻辑 px）——调用方据此
    * 裁牌堆内容（放得下几张出几张）。未启用 pinBottom / 无 monitor 时缺省。 */
   availH?: number;
+  /** pinBottom 正上分支 + deckInset 时返回：牌堆在窗内横向平移量（逻辑
+   * px，0 = 无需）。侧翻分支窗已钳屏内，恒缺省。 */
+  deckShiftX?: number;
 }
 
 export function computePlacement(input: PlacementInput): Placement {
-  const { mon, pet, headTop, width, height, gap, pinBottom } = input;
+  const { mon, pet, headTop, width, height, gap, pinBottom, deckInset } = input;
   let x: number | undefined;
   let y: number | undefined;
   let availH: number | undefined;
+  let deckShiftX: number | undefined;
   x = Math.round(pet.x + (pet.w - width) / 2);
   y = Math.round(headTop - gap - height);
   if (mon) {
@@ -64,6 +72,17 @@ export function computePlacement(input: PlacementInput): Placement {
       if (avail > mon.y) {
         y = Math.round(headTop - gap - height); // 不钳：负 y = 顶部溢出被裁
         availH = avail;
+        // 横向也不钳窗（圆钮贴头轮 #2）：窗恒居中于头（圆钮钉头顶），
+        // 透明部分可悬挂屏外；牌堆内容的屏外溢出量转窗内平移，内容始终
+        // 可见而圆钮纹丝不动——与纵向「窗口悬挂、内容可见」同一哲学。
+        if (deckInset !== undefined) {
+          const deckL = x + deckInset;
+          const deckR = x + width - deckInset;
+          let shift = 0;
+          if (deckL < mon.x) shift = mon.x - deckL;
+          if (deckR + shift > mon.x + mon.w) shift = mon.x + mon.w - deckR;
+          deckShiftX = Math.round(shift);
+        }
       } else {
         x = Math.round(pet.x + pet.w + gap);
         if (x + width > mon.x + mon.w) {
@@ -71,9 +90,10 @@ export function computePlacement(input: PlacementInput): Placement {
         }
         y = Math.min(Math.max(Math.round(headTop), mon.workAreaTop), mon.y + mon.h - height);
         availH = mon.y + mon.h - y - gap;
+        // 侧翻：窗整体钳进屏（下两行），牌堆随窗可见，无平移
+        x = Math.min(Math.max(x, mon.x), mon.x + mon.w - width);
       }
-      x = Math.min(Math.max(x, mon.x), mon.x + mon.w - width);
-      return { x, y, availH };
+      return { x, y, availH, deckShiftX };
     }
     if (y < mon.y) {
       // 顶部无头部空间 → 右侧回退（top 贴头线）；右溢出 → 左侧回退
