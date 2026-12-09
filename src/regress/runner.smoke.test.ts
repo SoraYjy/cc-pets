@@ -65,8 +65,18 @@ it("drives the real taskcard page in an off-screen WebKit", async () => {
   // 截图前等稳态：入场动画的中途帧会误导人（半透明、位移中）
   await settle(runner);
 
+  // 视口必须跟着页面的 set_size 请求走。这条链路曾经静默失效（桩按错误的
+  // 字段名取宽高，取到 undefined），而本冒烟测试照样通过——它断言的截图
+  // 尺寸恰好等于初始加载尺寸。所以单独钉住：执行器照不照办，看得见。
+  const viewport = await runner.eval<{ requested: number[]; actual: number[] }>(
+    "return { requested: window.__regress.lastSize, actual: [window.innerWidth, window.innerHeight] }",
+  );
+  expect(viewport.requested?.[0], "页面没有发起 set_size").toBe(300);
+  expect(viewport.requested?.[1], "页面请求的高度必须为正").toBeGreaterThan(0);
+  expect(viewport.actual, "执行器没有按 set_size 改视口").toEqual(viewport.requested);
+
   const shot = await runner.snapshot(artifactPath("smoke.png"));
   // 自截图按窗口 backing scale 出图：像素宽 = 逻辑宽 × scaleFactor
-  expect(shot.px[0]).toBe(Math.round(300 * info.scaleFactor));
-  expect(shot.px[1]).toBe(Math.round(140 * info.scaleFactor));
+  expect(shot.px[0]).toBe(Math.round(viewport.actual[0] * info.scaleFactor));
+  expect(shot.px[1]).toBe(Math.round(viewport.actual[1] * info.scaleFactor));
 }, 60_000);

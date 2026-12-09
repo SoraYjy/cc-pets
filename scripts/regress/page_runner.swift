@@ -70,11 +70,22 @@ final class Runner: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
     host.setContentSize(NSSize(width: w, height: h))
   }
 
-  // 页面侧桩把 set_size 转发到这里：真实应用里这一步由系统完成
+  // 页面侧桩把 set_size 转发到这里：真实应用里这一步由系统完成。
+  // 载荷是 JS 数组 [w, h]，到 Swift 这边是 NSNumber 数组——用 NSNumber 取
+  // doubleValue，不做 `[Double]` 整体桥接（形状不合时把原因写到 stderr，
+  // 不静默吞掉：视口不改而测试照样跑，是最难察觉的空转）。
   func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
-    guard m.name == "size", let a = m.body as? [Double], a.count == 2 else { return }
-    setViewport(a[0], a[1])
-    emit(["ev": "size", "w": a[0], "h": a[1]])
+    guard m.name == "size" else { return }
+    let arr = m.body as? [Any]
+    let w = arr?.count == 2 ? (arr?[0] as? NSNumber)?.doubleValue : nil
+    let h = arr?.count == 2 ? (arr?[1] as? NSNumber)?.doubleValue : nil
+    guard let w, let h, w > 0, h > 0 else {
+      let why = "page_runner: size message ignored, body=\(String(describing: m.body)) type=\(type(of: m.body))\n"
+      FileHandle.standardError.write(Data(why.utf8))
+      return
+    }
+    setViewport(w, h)
+    emit(["ev": "size", "w": w, "h": h])
   }
 
   func webView(_ webView: WKWebView, didStartProvisionalNavigation n: WKNavigation!) {

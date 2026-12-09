@@ -27,6 +27,8 @@ export const TAURI_STUB = String.raw`
     emitted: [],
     unexpected: [],
     listeners: listeners,
+    // 页面最近一次请求的视口尺寸 [w, h]——执行器是否照办，由测试断言
+    lastSize: null,
     // 按真实事件的形状回调已注册的监听：{ event, payload, id }
     fire: function (event, payload) {
       (listeners[event] || []).forEach(function (id) {
@@ -67,10 +69,14 @@ export const TAURI_STUB = String.raw`
         return Promise.resolve(null);
       }
       if (cmd === "plugin:window|set_size") {
-        // @tauri-apps/api 2.x 的载荷形状：{ Logical: { width, height } }
-        // 或 { Physical: { … } }；夹具按逻辑像素出图，两者同等对待
+        // args.value 是 @tauri-apps/api 的 Size 包装类（字段名随版本变过：
+        // 现在是 .size，更早的版本是 .data），所以不读它的内部字段，而是用
+        // API 自己的 toJSON()——那正是真实应用里过 IPC 的形状：
+        // { Logical: { width, height } } 或 { Physical: { … } }。
         var v = args.value;
-        var d = (v && (v.Logical || v.Physical || v.data)) || v || {};
+        var wire = v && typeof v.toJSON === "function" ? v.toJSON() : v;
+        var d = (wire && (wire.Logical || wire.Physical)) || {};
+        window.__regress.lastSize = [d.width, d.height];
         window.webkit.messageHandlers.size.postMessage([d.width, d.height]);
         return new Promise(function (r) {
           setTimeout(r, 0);
