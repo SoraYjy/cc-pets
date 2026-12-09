@@ -1,0 +1,176 @@
+// 回归夹具的驱动：启动 scripts/regress/page_runner.swift，把行式 JSON 协议
+// 包成 Promise 接口。类型见 swift-runner.d.mts。
+//
+// 仓库没有 @types/node，所以 Node 相关代码只放在这一个文件里（.mjs 不经
+// tsc 检查）；测试代码只依赖手写的类型声明，不新增依赖。
+//
+// 超时与异常退出一律以「BLOCKED: …」开头的 Error 拒绝（spec.md §1.6 规则 1：
+// 阻塞不得计为通过），并附最近的执行器事件时间戳——探针期间观测过一次
+// 144 秒的页面加载停顿，原因未明，留证据给下次。
+
+import { spawn } from "node:child_process";
+import { mkdirSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const HERE = dirname(fileURLToPath(import.meta.url)); // <repo>/src/regress
+const START_TIMEOUT_MS = 90_000;
+const REQUEST_TIMEOUT_MS = 60_000;
+const EVENT_RING = 12;
+
+export function regressRoot() {
+  return join(HERE, "..", "..");
+}
+
+export function startPageRunner() {
+  return new Promise((resolve, reject) => {
+    let child;
+    try {
+      child = spawn("swift", [join(regressRoot(), "scripts", "regress", "page_runner.swift")], {
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+    } catch (err) {
+      reject(new Error(`BLOCKED: 无法启动 swift 工具链：${err.message}`));
+      return;
+    }
+
+    const pending = new Map();
+    const listeners = new Set();
+    const events = [];
+    let nextId = 1;
+    let buf = "";
+    let stderr = "";
+    let settled = false;
+
+    const eventTrail = () =>
+      events.length ? `\n最近事件：${events.slice(-EVENT_RING).map((e) => JSON.stringify(e)).join(" | ")}` : "";
+    const failAll = (err) => {
+      for (const { reject: rej, timer } of pending.values()) {
+        clearTimeout(timer);
+        rej(err);
+      }
+      pending.clear();
+    };
+
+    child.stderr.on("data", (d) => {
+      stderr = (stderr + d.toString()).slice(-4000);
+    });
+    child.on("error", (err) => {
+      const blocked = new Error(
+        err.code === "ENOENT"
+          ? "BLOCKED: 找不到 swift 工具链（回归夹具 L2 需要 Xcode Command Line Tools）"
+          : `BLOCKED: 执行器启动失败：${err.message}`,
+      );
+      if (!settled) reject(blocked);
+      settled = true;
+      failAll(blocked);
+    });
+    child.on("exit", (code) => {
+      const blocked = new Error(
+        `BLOCKED: 执行器已退出（code ${code}）${stderr ? `\nstderr：${stderr.trim().slice(-1500)}` : ""}${eventTrail()}`,
+      );
+      if (!settled) reject(blocked);
+      settled = true;
+      failAll(blocked);
+      for (const l of listeners) l({ ev: "exit", code });
+    });
+    child.stdout.on("data", (d) => {
+      buf += d.toString();
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl);
+        buf = buf.slice(nl + 1);
+        if (!line.trim()) continue;
+        let msg;
+        try {
+          msg = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        onMessage(msg);
+      }
+    });
+
+    function onMessage(msg) {
+      if (msg.ev === "ready") {
+        if (settled) return;
+        settled = true;
+        resolve(api);
+        return;
+      }
+      if (msg.ev !== undefined) {
+        events.push(msg);
+        if (events.length > EVENT_RING * 4) events.splice(0, EVENT_RING * 2);
+        for (const l of listeners) l(msg);
+        return;
+      }
+      const slot = pending.get(msg.id);
+      if (!slot) return;
+      pending.delete(msg.id);
+      clearTimeout(slot.timer);
+      if (msg.ok) slot.resolve(msg.value);
+      else slot.reject(new Error(`执行器指令失败：${msg.error ?? "unknown"}`));
+    }
+
+    function send(cmd) {
+      return new Promise((res, rej) => {
+        const id = nextId++;
+        const timer = setTimeout(() => {
+          pending.delete(id);
+          rej(new Error(`BLOCKED: 执行器响应超时（${cmd.cmd}）${eventTrail()}`));
+        }, REQUEST_TIMEOUT_MS);
+        pending.set(id, { resolve: res, reject: rej, timer });
+        child.stdin.write(`${JSON.stringify({ id, ...cmd })}\n`);
+      });
+    }
+
+    const api = {
+      load(url, opts = {}) {
+        return send({
+          cmd: "load",
+          url,
+          stub: opts.stub ?? "",
+          label: opts.label ?? "page",
+          w: opts.width ?? 300,
+          h: opts.height ?? 140,
+        });
+      },
+      eval(body) {
+        return send({ cmd: "eval", js: body });
+      },
+      async snapshot(path) {
+        // 执行器不做 mkdir：目录不存在时写 PNG 会失败，这里先保证目录在
+        mkdirSync(dirname(path), { recursive: true });
+        return send({ cmd: "snapshot", path });
+      },
+      onEvent(listener) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      close() {
+        return new Promise((res) => {
+          if (child.exitCode !== null) {
+            res();
+            return;
+          }
+          const killer = setTimeout(() => child.kill("SIGKILL"), 3000);
+          child.once("exit", () => {
+            clearTimeout(killer);
+            res();
+          });
+          // stdin 关闭 → 执行器读到 EOF 自行退出，不必等 quit 的往返
+          child.stdin.end();
+        });
+      },
+    };
+
+    setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      const blocked = new Error(`BLOCKED: 执行器 ${START_TIMEOUT_MS / 1000} 秒内未就绪${eventTrail()}`);
+      reject(blocked);
+      failAll(blocked);
+      child.kill("SIGKILL");
+    }, START_TIMEOUT_MS);
+  });
+}
