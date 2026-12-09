@@ -40,10 +40,18 @@ import {
 } from "./taskcard-state";
 import { computePlacement } from "./placement";
 import { decidePetAnim, MICRO_MAX_MS, MICRO_MIN_MS } from "./pet-anim";
+// 窗口/精灵布局常量与公式（回归机制第 1 步 Task 1 搬出）：不变量扫描与
+// 产品代码共用同一份，main.ts 不得再写同形表达式。
+import {
+  CELL_H,
+  CELL_W,
+  ELEM_X,
+  ELEM_Y,
+  headTopOf,
+  spriteMarginX,
+} from "./pet-layout";
 
 const PET_BASE = "/pet";
-const CELL_W = 192;
-const CELL_H = 208;
 const SHEET_W = CELL_W * 8; // 1536px — spritesheet grid is 8 columns
 const SHEET_H = CELL_H * 4; // 832px — spritesheet grid is 4 rows
 
@@ -52,11 +60,7 @@ const SHEET_H = CELL_H * 4; // 832px — spritesheet grid is 4 rows
 // stays 192×208 and grows via transform: scale() anchored bottom-center —
 // feet stay planted on the same floor line, horizontal center never drifts.
 // The pixel hit-test mask maps window coords back through the same transform
-// (see alphaAt).
-const PET_WIN_W = 288;
-const PET_WIN_H = 312;
-const ELEM_X = (PET_WIN_W - CELL_W) / 2; // 48 — sprite layer offset in window
-const ELEM_Y = PET_WIN_H - CELL_H;       // 104
+// (see alphaAt). 窗口常量与 ELEM_X/ELEM_Y 见 pet-layout.ts。
 let petZoom = 1.0;
 
 const DRAG_THRESHOLD_PX = 4; // movement beyond this starts a window drag
@@ -977,8 +981,9 @@ async function positionNearPet(
   // （圆钮）会被置顶宠物窗的发丝像素盖住（Sora 反馈轮实证）。头线到可
   // 见头之间的发丝带，视觉上由浮窗与猫「叠靠」自然填充。
   // Bubbles/panels sit 8px above that head line; at zoom 1.5 this
-  // reproduces the legacy window-top anchoring exactly.
-  const headTop = petL.y + ELEM_Y + elemYShift + CELL_H * (1 - clampPetZoom(petZoom));
+  // reproduces the legacy window-top anchoring exactly. 公式本体在
+  // pet-layout.ts（headTopOf），扫描与产品共用。
+  const headTop = headTopOf(petL.y, clampPetZoom(petZoom), elemYShift);
   // 放置算法本体在 placement.ts（纯函数 + 金测：正上→右→左回退、显示器
   // 钳制、workArea 下界、pinBottom 底边钉头线），此处只做探针取数与逻辑
   // 坐标换算。
@@ -1616,8 +1621,9 @@ function dragTick(): void {
         Number.NEGATIVE_INFINITY,
         // 横向按精灵钳（圆钮轮 #3，Codex 同款）：精灵完整留屏内、离屏缘
         // 12 逻辑 px 就停——窗体透明边可悬挂屏外（margin 口径仅剩纵向）。
-        // 精灵侧位随缩放走：scale 围绕 bottom-center，水平居中不变。
-        (dragWinSize.width - CELL_W * clampPetZoom(petZoom) * dragSf) / 2,
+        // 精灵侧位随缩放走：scale 围绕 bottom-center，水平居中不变
+        // （公式在 pet-layout.ts 的 spriteMarginX）。
+        spriteMarginX(clampPetZoom(petZoom)) * dragSf,
         DRAG_EDGE_GAP_PX * dragSf,
       );
       // 垂直拆分（增量式）：头以抓取瞬间位置为基准跟随光标增量；窗口顶到
