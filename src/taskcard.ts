@@ -35,9 +35,13 @@ interface TaskCardUpdatePayload {
   /** 牌堆展示高度上限（逻辑 px；null = 无上限）。放不下的旧卡不渲染，
    * 圆钮活跃数仍报全量——Codex 同款：徽标计数 >= 可见卡数。 */
   maxDeckHeight: number | null;
-  /** 牌堆窗内横向平移（逻辑 px，0 = 无需）：窗悬出屏外时把牌堆推回可见
-   * 区，圆钮（窗中心 = 头顶）不动——pet 侧 placement 算好随 update 下发。 */
-  deckShiftX: number;
+}
+
+// pet → card：圆钮在窗内的横向偏移（与 main.ts 的声明副本逐字一致）。
+// 助手贴近左右屏缘时卡片窗被显示器钳住（卡片完整可见），圆钮按被钳量
+// 在窗内反向偏移——恒居中于头顶。窗位与偏移由 pet 同拍下发。
+interface TaskCardAnchorPayload {
+  shiftX: number;
 }
 
 const CARD_WIDTH = 300;
@@ -208,9 +212,6 @@ function render(p: TaskCardUpdatePayload): void {
   const pending: Array<{ el: HTMLElement; entry: TaskCardEntryPayload }> = [];
   const collapseStarting = pageCollapsed && !wasCollapsed;
   const remount = !pageCollapsed && wasCollapsed; // 收起→展开：重挂播入场
-  // 牌堆窗内横向平移（圆钮贴头轮 #2）：窗悬出屏外时 pet 算好平移量随
-  // update 下发，#task-stack（relative）整体推移——内容回屏内，圆钮不动。
-  stackEl.style.left = `${p.deckShiftX}px`;
   let kept = 0;
   let maxKeptCardH = 0;
   if (!pageCollapsed || collapseStarting) {
@@ -366,4 +367,11 @@ toggleBtn.addEventListener("click", () => {
   emit("task-card-toggle", {}).catch(
     (err: unknown) => console.error("task-card-toggle emit failed:", err),
   );
+});
+
+// 圆钮偏移（pet → card）：助手贴近屏缘时窗被钳住，圆钮用 position:
+// relative 的 left 在窗内追头顶。用 left 不用 transform——热区轮询的光标
+// 判定走 offset 链（不含 transform），left 进布局、热区随圆钮一起走。
+void listen<TaskCardAnchorPayload>("task-card-anchor", (e) => {
+  toggleBtn.style.left = `${e.payload.shiftX}px`;
 });

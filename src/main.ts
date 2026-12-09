@@ -84,9 +84,6 @@ const SESSIONS_HEIGHT = 380;
 const TASK_CARD_LABEL = "taskcard";
 const CARD_WIDTH = 300;
 const CARD_INITIAL_HEIGHT = 120;
-/** 牌堆侧内缩（逻辑 px）= #task-wrap 左右 margin（taskcard.css 同口径）：
- * placement 据此算 deckShiftX（窗悬出屏外时牌堆推回可见区）。 */
-const CARD_DECK_INSET = 16;
 /** 任务卡圆钮与助手的贴头距离：负值 = 圆钮底缘压进发丝低 alpha 区
  * 22px——那一带像素近不可见（cellHeadGapPx 实测 45×zoom 才到可见头），
  * 置顶宠物窗只会给圆钮下缘一点淡影，观感「圆钮贴在猫头上」。
@@ -109,9 +106,14 @@ interface TaskCardUpdatePayload {
   /** 牌堆展示高度上限（逻辑 px；null = 无上限，如显示器探测失败）。
    * 放不下的旧卡不渲染，圆钮活跃数仍报全量。 */
   maxDeckHeight: number | null;
-  /** 牌堆窗内横向平移（逻辑 px，0 = 无需）：窗悬出屏外时把牌堆内容推回
-   * 可见区，圆钮（窗中心 = 头顶）纹丝不动（圆钮贴头轮 #2）。 */
-  deckShiftX: number;
+}
+
+/** pet → card：圆钮在窗内的横向偏移（逻辑 px，0 = 窗正中）。助手贴近左右
+ * 屏缘时卡片窗被显示器钳住（卡片完整可见），圆钮按被钳量反向偏移——恒居
+ * 中于头顶。随每次窗位重锚下发（tick / 拖拽跟随 / 高度重锚），与窗位同一
+ * 节奏；不并入 task-card-update——拖拽帧只重放窗、不重发整份决策。 */
+interface TaskCardAnchorPayload {
+  shiftX: number;
 }
 
 interface TaskCardDismissedPayload {
@@ -729,7 +731,7 @@ function setupListeners(): void {
   void listen<TaskCardHeightPayload>("task-card-height", (e) => {
     taskCardHeight = e.payload.height;
     if (taskCardShowing && taskCardWin) {
-      void placeWindowNearPet(taskCardWin, CARD_WIDTH, taskCardHeight, TASK_CARD_LABEL, true, TASK_CARD_GAP_PX);
+      void anchorTaskCard();
     }
   });
   // 圆钮回执（v2.0 收起/展开，Codex 同款）：翻转裁决，tick 下发新态
@@ -935,8 +937,7 @@ async function positionNearPet(
   height: number,
   pinBottom = false,
   gap: number = CHAT_GAP_PX,
-  deckInset?: number,
-): Promise<{ x?: number; y?: number; availH?: number; deckShiftX?: number }> {
+): Promise<{ x?: number; y?: number; availH?: number; toggleShiftX?: number }> {
   const petWin = getCurrentWindow();
   const [mon, petPos, petSize, probeSf] = await Promise.all([
     currentMonitor().catch((err: unknown) => {
@@ -997,7 +998,6 @@ async function positionNearPet(
     height,
     gap,
     pinBottom,
-    deckInset,
   });
 }
 
@@ -1014,18 +1014,37 @@ async function placeWindowNearPet(
   label: string,
   pinBottom = false,
   gap: number = CHAT_GAP_PX,
-  deckInset?: number,
-): Promise<{ availH?: number; deckShiftX?: number }> {
-  const p = await positionNearPet(width, height, pinBottom, gap, deckInset);
+): Promise<{ availH?: number; toggleShiftX?: number }> {
+  const p = await positionNearPet(width, height, pinBottom, gap);
   const { x, y } = p;
   if (x === undefined || y === undefined) {
     debug(`${label} reposition skipped (probe failed)`, 5000);
-    return { availH: p.availH, deckShiftX: p.deckShiftX };
+    return { availH: p.availH, toggleShiftX: p.toggleShiftX };
   }
   await win
     .setPosition(new LogicalPosition(x, y))
     .catch((err: unknown) => showDebug(`${label} reposition failed: ${errorText(err)}`));
-  return { availH: p.availH, deckShiftX: p.deckShiftX };
+  return { availH: p.availH, toggleShiftX: p.toggleShiftX };
+}
+
+// 任务浮窗锚定（三条路径共用：决策 tick / 拖拽跟随 / 高度回报重锚）：
+// 重放窗位 + 下发圆钮偏移。两者必须同拍——助手贴近屏缘时窗被显示器钳住
+// 不再动，圆钮却在窗内继续偏移追头顶；只重放窗不发包，圆钮会掉回窗正中
+// （离头）。返回纵向可用空间（tick 据此裁牌堆）。
+async function anchorTaskCard(): Promise<number | undefined> {
+  if (!taskCardWin) return undefined;
+  const { availH, toggleShiftX } = await placeWindowNearPet(
+    taskCardWin,
+    CARD_WIDTH,
+    taskCardHeight,
+    TASK_CARD_LABEL,
+    true,
+    TASK_CARD_GAP_PX,
+  );
+  void emit("task-card-anchor", { shiftX: toggleShiftX ?? 0 } satisfies TaskCardAnchorPayload).catch(
+    (err: unknown) => showDebug(`task-card-anchor emit failed: ${errorText(err)}`),
+  );
+  return availH;
 }
 
 // ===== 任务浮窗编排 =====
@@ -1066,21 +1085,13 @@ async function taskCardTick(): Promise<void> {
   const card = await ensureTaskCardWindow();
   if (card === null) return; // 创建竞态/失败：下个 tick 重试
 
-  // 先放置拿纵向可用空间（pinBottom：圆钮恒钉头线 −8px，牌堆向上溢出由
-  // 卡片页按 maxDeckHeight 裁内容——Sora 反馈轮：圆钮不许被压到猫头上），
-  // 再单次下发决策 + 裁剪上限（不可见路径无需放置，null = 无上限）。
+  // 先放置拿纵向可用空间（pinBottom：圆钮恒钉头线，牌堆向上溢出由卡片页
+  // 按 maxDeckHeight 裁内容——Sora 反馈轮：圆钮不许被压到猫头上），再单次
+  // 下发决策 + 裁剪上限（不可见路径无需放置，null = 无上限）。放置经
+  // anchorTaskCard：窗位与圆钮偏移同拍下发。
   let availH: number | undefined;
-  let deckShiftX: number | undefined;
   if (decision.visible) {
-    ({ availH, deckShiftX } = await placeWindowNearPet(
-      card,
-      CARD_WIDTH,
-      taskCardHeight,
-      TASK_CARD_LABEL,
-      true,
-      TASK_CARD_GAP_PX,
-      CARD_DECK_INSET,
-    ));
+    availH = await anchorTaskCard();
     reassertPetOnTop(); // pet 压住 chat/panel（同气泡）
     // 卡片窗反压回 pet 之上（Sora 反馈轮根因修复）：任务卡窗 100% 落在
     // pet 矩形内，pet 置顶其上 → macOS 遮挡态 → WebKit 暂停合成，屏幕
@@ -1095,7 +1106,6 @@ async function taskCardTick(): Promise<void> {
     entries: decision.entries,
     collapsed: taskCardCollapsed,
     maxDeckHeight: availH === undefined ? null : Math.max(availH - 40, 60),
-    deckShiftX: deckShiftX ?? 0,
   } satisfies TaskCardUpdatePayload).catch((err: unknown) =>
     showDebug(`task-card-update emit failed: ${errorText(err)}`),
   );
@@ -1634,12 +1644,14 @@ function dragTick(): void {
         const rounded = roundPhysical({ x: target.x, y: split.winY });
         await getCurrentWindow().setPosition(new PhysicalPosition(rounded.x, rounded.y));
         dragLastApplied = rounded; // 落账在成功之后：reject 不记，瞬态失败不丢帧
-        // 任务浮窗跟随：猫动卡片动。走完整 tick 而非裸 placeWindowNearPet
-        // ——贴近屏缘时窗悬出屏外，deckShiftX（牌堆窗内平移）随位置变，
-        // 必须随新决策一并下发（圆钮贴头轮 #2）。仅在位置实变帧执行
-        // （帧去重之上），失败不打断拖拽帧。
+        // 任务浮窗跟随：猫动卡片动。经 anchorTaskCard（窗位 + 圆钮偏移同
+        // 拍）而非裸 placeWindowNearPet——助手贴近屏缘时窗被钳住不动、圆钮
+        // 却在窗内继续偏移追头顶，偏移必须随每帧下发。不走完整 tick：
+        // 拖拽帧重发整份决策会让卡片页每帧整渲染，拖拽只该付「重放窗 +
+        // 一个数」的代价。仅在位置实变帧执行（帧去重之上），失败不打断
+        // 拖拽帧。
         if (taskCardShowing && taskCardWin) {
-          await taskCardTick().catch((err: unknown) =>
+          await anchorTaskCard().catch((err: unknown) =>
             debug(`taskcard drag-follow failed: ${errorText(err)}`),
           );
         }

@@ -101,42 +101,45 @@ describe("computePlacement", () => {
     });
     expect(d.y).toBe(104 - GAP - H); // 104-8-120 = -24 < mon.y → 钳回 0
     expect(d.x).toBe(800 + (288 - W) / 2);
-    expect(d.deckShiftX).toBeUndefined(); // 未传 deckInset → 无平移（兼容钉）
+    expect(d.toggleShiftX).toBe(0); // 屏中：窗未被钳 → 圆钮在窗正中
   });
 
-  it("test_pinned_bottom_window_unclamped_deck_shifts_left_near_right_edge", () => {
-    // 圆钮贴头轮 #2：pet 贴右缘——窗不再横向钳进显示器（透明窗悬挂屏外，
-    // 与纵向 y<0 同款），恒居中于头 → 圆钮钉在头顶；牌堆溢出量转窗内
-    // 平移 deckShiftX 保持内容可见
-    const petX = 1700; // ideal x = 1700+(288-300)/2 = 1694；deckR = 1694+300-16 = 1978 > 1920
-    const d = computePlacement({
-      ...base({ x: petX, y: 0, w: 288 }, 104),
-      pinBottom: true,
-      deckInset: 16,
-    });
-    expect(d.x).toBe(1694); // 不钳（旧实现钳到 1620，圆钮离头）
-    expect(d.deckShiftX).toBe(1920 - 1978); // -58
+  it("test_pinned_bottom_right_edge_window_stays_on_screen_toggle_follows_head", () => {
+    // 圆钮贴头（Sora 反馈轮「对话框缺一部分」实修）：窗横向钳进显示器——
+    // 卡片完整可见（窗挂出屏外多少内容就缺多少，窗内怎么挪都装不下）；
+    // 圆钮按被钳掉的量在窗内反向偏移，恒居中于助手头顶。
+    // zoom 0.65、精灵贴右缘 gap 12 时的窗口位：pet.x = 1920 − 12 − (288 − 81.6)
+    const d = computePlacement({ ...base({ x: 1701.6, y: 0, w: 288 }, 104), pinBottom: true });
+    expect(d.x).toBe(1920 - W); // 1620：窗完整留在屏内
+    expect(d.x === undefined || d.x + W > MON.x + MON.w).toBe(false);
+    // 头心 = 1701.6 + 144；窗心 = 1620 + 150；偏移 = 理想位被钳掉的量
+    expect(d.toggleShiftX).toBe(76);
+    // 圆钮仍落在窗内（半径 12）
+    expect(W / 2 + (d.toggleShiftX ?? NaN)).toBeGreaterThan(12);
+    expect(W / 2 + (d.toggleShiftX ?? NaN)).toBeLessThan(W - 12);
   });
 
-  it("test_pinned_bottom_deck_shifts_right_when_window_hangs_off_left", () => {
-    // 拖拽新口径下窗可悬挂左屏外（精灵贴左缘 gap 12 → 窗 x = -36）：
-    // ideal x = -36 + (288-300)/2 = -42；deckL = -42+16 = -26 < 0 → 右移 26
-    const d = computePlacement({
-      ...base({ x: -36, y: 0, w: 288 }, 104),
-      pinBottom: true,
-      deckInset: 16,
-    });
-    expect(d.x).toBe(-42);
-    expect(d.deckShiftX).toBe(26);
+  it("test_pinned_bottom_left_edge_toggle_mirrors", () => {
+    // 精灵贴左缘：窗 x = 12 − 81.6 = −69.6 → 理想位 −76 被钳到 0，圆钮左偏
+    const d = computePlacement({ ...base({ x: -69.6, y: 0, w: 288 }, 104), pinBottom: true });
+    expect(d.x).toBe(0);
+    expect(d.toggleShiftX).toBe(-76);
   });
 
-  it("test_pinned_bottom_mid_screen_deck_needs_no_shift", () => {
+  it("test_pinned_bottom_side_fallback_has_no_toggle_shift", () => {
+    // 侧翻分支：窗在助手侧旁、不在头顶，圆钮偏移无意义 → 缺省（调用方按 0）
+    const d = computePlacement({ ...base({ x: 40, y: 0, w: 288 }, 8), pinBottom: true });
+    expect(d.toggleShiftX).toBeUndefined();
+  });
+
+  it("test_pinned_bottom_no_monitor_has_no_toggle_shift", () => {
     const d = computePlacement({
-      ...base({ x: 800, y: 0, w: 288 }, 104),
+      ...base({ x: 1701.6, y: 0, w: 288 }, 104),
+      mon: null,
       pinBottom: true,
-      deckInset: 16,
     });
-    expect(d.deckShiftX).toBe(0);
+    expect(d.x).toBe(1696); // 不钳（宁可不钳不锁错屏）
+    expect(d.toggleShiftX).toBeUndefined();
   });
 
   it("test_pinned_bottom_returns_available_headroom", () => {
@@ -181,8 +184,9 @@ describe("computePlacement", () => {
   });
 
   it("test_unpinned_placement_has_no_avail_and_unchanged", () => {
-    // 兼容钉：气泡/面板的既有放置不带 availH（不裁内容）
+    // 兼容钉：气泡/面板的既有放置不带 availH（不裁内容）、不带圆钮偏移
     const d = computePlacement(base({ x: 800, y: 400, w: 288 }, 504));
     expect(d.availH).toBeUndefined();
+    expect(d.toggleShiftX).toBeUndefined();
   });
 });
