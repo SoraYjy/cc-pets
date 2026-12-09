@@ -149,13 +149,13 @@ body {
   position: relative;
   z-index: 50;
   margin-top: 10px;
-  width: 30px;
-  height: 30px;
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
   border: 1.5px solid #1d1d1f;
   background: rgba(255, 255, 255, 0.97);
   color: #1d1d1f;
-  font: 600 13px -apple-system, system-ui, sans-serif;
+  font: 600 12px -apple-system, system-ui, sans-serif;
   cursor: pointer;
   display: flex;
   align-items: center;
