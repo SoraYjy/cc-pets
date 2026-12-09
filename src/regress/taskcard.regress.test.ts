@@ -1,0 +1,334 @@
+import {
+  afterEach,
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+} from "vitest";
+
+import { startPageRunner, type PageRunner } from "./swift-runner.mjs";
+import { TAURI_STUB } from "./tauri-stub";
+import {
+  RegressBlockedError,
+  artifactPath,
+  startVite,
+  waitFor,
+  waitReady,
+  type ViteHandle,
+} from "./fixture";
+import { TASKCARD_COLLECTOR, type TaskcardState } from "./collectors";
+import {
+  cardCountViolations,
+  cardsInsideViewport,
+  countVisibilityViolations,
+  deckOrderViolations,
+  togglePlacementViolations,
+  windowHeightViolations,
+} from "./invariants";
+
+// 任务卡页的 L2 回归用例（回归机制第 1 步，Task 4）：真实页面 + 真 WebKit +
+// 桩 Tauri 桥。断言的是 spec.md §1.3 的 C1–C9 与页面级 W3。
+//
+// 防空转两条铁律：
+//   ① 发完决策先等页面确实响应（节点数变化），再做断言——就绪竞态下事件
+//      会落空，不等就会「0 张卡、检查器全绿」。
+//   ② 断言与截图前等稳态：尺寸连续数次不变且无进行中的动画。
+
+interface Entry {
+  sid: string;
+  mode: "running" | "done";
+  project: string | null;
+  activity: string | null;
+}
+
+const running = (i: number): Entry => ({
+  sid: `s${i}`,
+  mode: "running",
+  project: `proj-${i}`,
+  activity: "Bash: npm test",
+});
+const E = (n: number): Entry[] => Array.from({ length: n }, (_, i) => running(i + 1));
+const DONE: Entry = { sid: "s9", mode: "done", project: "proj-done", activity: null };
+
+/** 牌堆在窗内的水平投影：窗宽 300 − 两侧外边距 16 */
+const DECK_L = 16;
+const DECK_R = 284;
+/** 圆钮块：间距 10 + 圆钮 24 + 上下外边距 16 + 6 */
+const TOGGLE_BLOCK = 56;
+/** 稳态转换的期限（C6） */
+const SETTLE_MS = 600;
+
+// 页面侧稳态谓词：视口尺寸与上次相同、且没有进行中的动画，连续 3 次成立
+const STABLE = `
+  var s = window.__regress.stable || (window.__regress.stable = { v: "", n: 0 });
+  var v = window.innerWidth + "x" + window.innerHeight;
+  if (v !== s.v) { s.v = v; s.n = 0; return false; }
+  if (document.getAnimations().length > 0) { s.n = 0; return false; }
+  s.n += 1;
+  return s.n >= 3;
+`;
+
+let vite: ViteHandle;
+let runner: PageRunner;
+
+beforeAll(async () => {
+  vite = await startVite();
+  runner = await startPageRunner();
+}, 120_000);
+
+afterAll(async () => {
+  await runner?.close();
+  await vite?.close();
+});
+
+beforeEach(async () => {
+  await runner.load(`${vite.url}taskcard.html`, {
+    width: 300,
+    height: 140,
+    label: "taskcard",
+    stub: TAURI_STUB,
+  });
+  await waitReady(runner, { listens: 2 });
+  // 前提（spec 1.6 规则 3）：窗口被 WebKit 判为遮挡时动画时间线冻结在 0，
+  // 此时的几何与动画断言不可信——判阻塞而不是通过
+  const visibility = await runner.eval<string>("return document.visibilityState");
+  if (visibility !== "visible") {
+    throw new RegressBlockedError(
+      `页面不可见（visibilityState=${visibility}），几何与动画断言不可信`,
+    );
+  }
+});
+
+afterEach(async () => {
+  try {
+    const unexpected = await runner.eval<string[]>("return window.__regress.unexpected");
+    expect(unexpected, "页面调用了桩白名单之外的 Tauri 命令").toEqual([]);
+  } catch {
+    // 页面已不可用：beforeEach 已经报过错，这里不重复制造噪音
+  }
+});
+
+async function update(
+  entries: Entry[],
+  collapsed: boolean,
+  maxDeckHeight: number | null,
+): Promise<void> {
+  await runner.eval(
+    `window.__regress.stable = null;
+     window.__regress.fire('task-card-update', ${JSON.stringify({
+       visible: true,
+       entries,
+       collapsed,
+       maxDeckHeight,
+     })}); return "fired"`,
+  );
+}
+
+async function anchor(shiftX: number): Promise<void> {
+  await runner.eval(
+    `window.__regress.fire('task-card-anchor', ${JSON.stringify({ shiftX })}); return "fired"`,
+  );
+}
+
+const collect = (): Promise<TaskcardState> => runner.eval<TaskcardState>(TASKCARD_COLLECTOR);
+
+/** 展开到稳态：等到卡数到位，再等尺寸不变且无动画。有高度上限时卡数
+ * 取决于各卡实际高度，只能等「至少挂了一张」 */
+async function expandTo(entries: Entry[], maxDeckHeight: number | null = null): Promise<TaskcardState> {
+  await update(entries, false, maxDeckHeight);
+  await waitFor(
+    runner,
+    maxDeckHeight !== null
+      ? "return document.querySelectorAll('.task-card').length > 0"
+      : `return document.querySelectorAll('.task-card').length === ${entries.length}`,
+    { timeoutMs: SETTLE_MS },
+  );
+  await waitFor(runner, STABLE, { timeoutMs: SETTLE_MS });
+  return collect();
+}
+
+/** 收起到稳态：堆内节点清零是确定的终点标记（与缩窗同一个定时器回调） */
+async function collapseTo(entries: Entry[]): Promise<TaskcardState> {
+  await update(entries, true, null);
+  await waitFor(runner, "return document.getElementById('task-stack').children.length === 0", {
+    timeoutMs: SETTLE_MS,
+  });
+  await waitFor(runner, STABLE, { timeoutMs: SETTLE_MS });
+  return collect();
+}
+
+describe("taskcard page (L2, real WebKit)", () => {
+  for (const n of [1, 2, 5]) {
+    it(`expanded with ${n} running entr${n === 1 ? "y" : "ies"}: C1 C2 C3 C5 C8`, async () => {
+      const state = await expandTo(E(n));
+      // 防空转①：先确认确实看到了预期数量的卡
+      expect(state.cards.length).toBe(n);
+
+      expect(cardCountViolations(state.cards.length, n, Number.POSITIVE_INFINITY)).toEqual([]);
+      expect(cardsInsideViewport(state.cards, state.viewport)).toEqual([]);
+      expect(deckOrderViolations(state.cards)).toEqual([]);
+      expect(countVisibilityViolations(false, state.countDisplay)).toEqual([]);
+      expect(windowHeightViolations(false, state.viewport.b, parseFloat(state.stackHeight))).toEqual([]);
+
+      // 最前面一张满宽 268；每深一层两侧各内收 7px、下沉 8px——露出的是带圆角的边
+      for (let i = 0; i < state.cards.length; i++) {
+        const c = state.cards[i];
+        expect(c.r - c.l).toBeCloseTo(268 - 14 * i, 0);
+        if (i > 0) {
+          expect(c.l).toBeGreaterThan(state.cards[i - 1].l);
+          expect(c.t).toBeGreaterThan(state.cards[i - 1].t);
+        }
+      }
+      if (n === 2) await runner.snapshot(artifactPath("taskcard-expanded-2.png"));
+    }, 30_000);
+  }
+
+  for (const shiftX of [0, 76, -76]) {
+    it(`toggle offset ${shiftX}px stays inside the window and under the deck: W3`, async () => {
+      await anchor(shiftX);
+      const state = await expandTo(E(2));
+      // 防空转：偏移确实落到了元素上
+      expect(state.toggleStyleLeft).toBe(`${shiftX}px`);
+      const centerX = (state.toggle.l + state.toggle.r) / 2;
+      expect(centerX).toBeCloseTo(state.viewport.r / 2 + shiftX, 0);
+      expect(togglePlacementViolations(state.toggle, state.viewport, DECK_L, DECK_R)).toEqual([]);
+      if (shiftX === 76) await runner.snapshot(artifactPath("taskcard-shift-76.png"));
+    }, 30_000);
+  }
+
+  it("collapse clears the deck, shows the count: C4 C8", async () => {
+    await expandTo(E(2));
+    const state = await collapseTo(E(2));
+    expect(state.stackChildren).toBe(0);
+    expect(state.cards).toEqual([]);
+    expect(state.toggleClasses.split(/\s+/)).toContain("collapsed");
+    expect(state.countText).toBe("2");
+    expect(countVisibilityViolations(true, state.countDisplay)).toEqual([]);
+    expect(windowHeightViolations(true, state.viewport.b, parseFloat(state.stackHeight))).toEqual([]);
+    await runner.snapshot(artifactPath("taskcard-collapsed.png"));
+  }, 30_000);
+
+  it("expand after collapse restores the deck: C5", async () => {
+    await expandTo(E(2));
+    await collapseTo(E(2));
+    const state = await expandTo(E(2));
+    expect(state.cards.length).toBe(2);
+    expect(state.toggleClasses.split(/\s+/)).not.toContain("collapsed");
+    expect(countVisibilityViolations(false, state.countDisplay)).toEqual([]);
+  }, 30_000);
+
+  // 已知 bug（spec.md §1.3 C4，Task 7 修复）：页面收到的第一份决策就是收起时，
+  // 卡片被挂进 DOM 却永不摘除——收起定时器只在「页面此前已呈现」时才武装。
+  it.fails("first reveal already collapsed mounts no cards: C4", async () => {
+    const state = await collapseTo(E(2));
+    expect(state.stackChildren).toBe(0);
+  }, 30_000);
+
+  // 已知 bug（夹具截图发现的，Task 7 修复）：收起定时器的回调只摘卡、缩窗，
+  // 没把牌堆的显式高度归零——圆钮被 64px 高的空堆顶出 56px 的视口，要等
+  // 下一次例行更新（≤2s）才回来。结构断言（节点数、类名、计数）对它无感，
+  // 只有「圆钮完整在视口内」这条几何不变量抓得到。
+  it.fails("toggle stays inside the viewport right after collapsing: W3", async () => {
+    await expandTo(E(2));
+    const state = await collapseTo(E(2));
+    expect(togglePlacementViolations(state.toggle, state.viewport, DECK_L, DECK_R)).toEqual([]);
+  }, 30_000);
+
+  it("replaying the same decision is idempotent: C7", async () => {
+    const entries = E(2);
+    await expandTo(entries);
+    // 同一次求值里：先记下现有卡片元素，再重放决策，然后逐项比对——render
+    // 在事件回调里同步完成，跨两次求值会引入无关的异步
+    const result = await runner.eval<{ same: boolean; fresh: number }>(
+      `window.__regress.keep = Array.prototype.slice.call(document.querySelectorAll('.task-card'));
+       window.__regress.fire('task-card-update', ${JSON.stringify({
+         visible: true,
+         entries,
+         collapsed: false,
+         maxDeckHeight: null,
+       })});
+       var now = Array.prototype.slice.call(document.querySelectorAll('.task-card'));
+       return {
+         same: now.length === window.__regress.keep.length &&
+                now.every(function (el, i) { return el === window.__regress.keep[i]; }),
+         fresh: now.filter(function (el) { return el.classList.contains('fresh'); }).length,
+       };`,
+    );
+    expect(result).toEqual({ same: true, fresh: 0 });
+    await waitFor(runner, STABLE, { timeoutMs: SETTLE_MS });
+    const state = await collect();
+    expect(state.cards.length).toBe(2);
+  }, 30_000);
+
+  it("deck height cap drops the oldest cards, the count still reports all: C9", async () => {
+    const state = await expandTo(E(5), 150);
+    expect(state.cards.length).toBeGreaterThan(0);
+    expect(state.cards.length).toBeLessThan(5);
+    let used = 0;
+    state.cards.forEach((c, i) => {
+      used += (i > 0 ? 8 : 0) + Math.ceil(c.b - c.t);
+    });
+    expect(used).toBeLessThanOrEqual(150);
+    expect(deckOrderViolations(state.cards)).toEqual([]);
+
+    const collapsed = await collapseTo(E(5));
+    expect(collapsed.countText).toBe("5");
+  }, 30_000);
+
+  it("× reports its sid and the toggle reports a flip", async () => {
+    await expandTo(E(2));
+    await runner.eval(
+      `Array.prototype.find.call(document.querySelectorAll('.task-card'), function (el) {
+         return el.getAttribute('data-sid') === 's2';
+       }).querySelector('.card-close').click();
+       document.getElementById('task-toggle').click();
+       return "clicked";`,
+    );
+    const emitted = await runner.eval<[string, unknown][]>("return window.__regress.emitted");
+    expect(emitted).toContainEqual(["task-card-dismissed", { sid: "s2" }]);
+    expect(emitted).toContainEqual(["task-card-toggle", {}]);
+  }, 30_000);
+
+  it("a done entry carries the done class and is not counted as running", async () => {
+    const state = await expandTo([DONE]);
+    expect(state.cards.length).toBe(1);
+    expect(state.runningCount).toBe(0);
+    const cls = await runner.eval<string>(
+      "return document.querySelector('.task-card').className",
+    );
+    expect(cls.split(/\s+/)).toContain("done");
+  }, 30_000);
+
+  it("hiding fades out then hides the window", async () => {
+    await expandTo(E(1));
+    await runner.eval(
+      `window.__regress.fire('task-card-update', ${JSON.stringify({
+        visible: false,
+        entries: [],
+        collapsed: false,
+        maxDeckHeight: null,
+      })}); return "fired"`,
+    );
+    await waitFor(runner, "return document.getElementById('task-wrap').hidden === true", {
+      timeoutMs: 1_500,
+    });
+    const calls = await runner.eval<string[]>("return window.__regress.calls");
+    expect(calls).toContain("plugin:window|hide");
+  }, 30_000);
+
+  it("the window background stays transparent: X2", async () => {
+    const state = await expandTo(E(1));
+    for (const bg of state.backgrounds) {
+      // rgba(0, 0, 0, 0) / transparent —— 透明窗不得出现底色
+      expect(bg === "transparent" || /,\s*0\)$/.test(bg), `${bg}`).toBe(true);
+    }
+  }, 30_000);
+
+  it("window height is the toggle block when collapsed", async () => {
+    await expandTo(E(3));
+    const state = await collapseTo(E(3));
+    expect(state.viewport.b).toBe(TOGGLE_BLOCK);
+  }, 30_000);
+});
