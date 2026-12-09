@@ -26,3 +26,6 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# 回归夹具的截图产物（npm run regress 生成，不入库）
+regress-artifacts/
