@@ -219,20 +219,34 @@ describe("taskcard page (L2, real WebKit)", () => {
     expect(countVisibilityViolations(false, state.countDisplay)).toEqual([]);
   }, 30_000);
 
-  // 已知 bug（spec.md §1.3 C4，Task 7 修复）：页面收到的第一份决策就是收起时，
-  // 卡片被挂进 DOM 却永不摘除——收起定时器只在「页面此前已呈现」时才武装。
-  it.fails("first reveal already collapsed mounts no cards: C4", async () => {
+  // 回归钉（Task 7 修复）：页面收到的第一份决策就是收起时，卡片曾被挂进
+  // DOM 却永不摘除——收起定时器只在「页面此前已呈现」时才武装。
+  it("first reveal already collapsed mounts no cards: C4", async () => {
     const state = await collapseTo(E(2));
     expect(state.stackChildren).toBe(0);
   }, 30_000);
 
-  // 已知 bug（夹具截图发现的，Task 7 修复）：收起定时器的回调只摘卡、缩窗，
+  // 回归钉（夹具截图发现，Task 7 修复）：收起定时器的回调曾只摘卡、缩窗，
   // 没把牌堆的显式高度归零——圆钮被 64px 高的空堆顶出 56px 的视口，要等
   // 下一次例行更新（≤2s）才回来。结构断言（节点数、类名、计数）对它无感，
   // 只有「圆钮完整在视口内」这条几何不变量抓得到。
-  it.fails("toggle stays inside the viewport right after collapsing: W3", async () => {
+  it("toggle stays inside the viewport right after collapsing: W3", async () => {
     await expandTo(E(2));
     const state = await collapseTo(E(2));
+    expect(togglePlacementViolations(state.toggle, state.viewport, DECK_L, DECK_R)).toEqual([]);
+  }, 30_000);
+
+  // 边界路径：下沉动画的 260ms 窗口内又来一份收起决策 → 走「收起稳态」分支，
+  // 立即缩窗。此刻牌堆高度必须已经归零（且不走过渡），否则圆钮从视口下方
+  // 滑进来——窗口缩到 56 的瞬间就得在视口内，不能等到稳态才对。
+  it("a second collapsed decision during the sink keeps the toggle in view at shrink time", async () => {
+    await expandTo(E(2));
+    await update(E(2), true, null); // 开始收起：下沉动画播放中
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    await update(E(2), true, null); // 过渡段内的第二份收起决策：立即缩窗
+    await waitFor(runner, "return window.innerHeight === 56", { timeoutMs: SETTLE_MS });
+    const state = await collect(); // 不等稳态：缩窗的瞬间就要对
+    expect(state.stackChildren).toBe(0);
     expect(togglePlacementViolations(state.toggle, state.viewport, DECK_L, DECK_R)).toEqual([]);
   }, 30_000);
 
