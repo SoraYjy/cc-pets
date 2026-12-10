@@ -169,6 +169,18 @@ async function updateHot(): Promise<void> {
   mark(toggleBtn);
 }
 
+// 牌堆高度归零，且这一写不走过渡。缩窗保持窗口底边不动，圆钮只有已在
+// 窗内最终位置（y = 26）时屏幕位置才连续：带着 height 过渡归零的话，圆钮
+// 会从视口下方滑进来，中间约 200ms 看不见；不归零则被空堆顶出 56px 视口，
+// 要等下一次例行更新才回来（回归夹具截图发现，回归钉 W3）。
+// 不用 rAF 恢复过渡（隐藏窗会挂起 rAF）：强制样式生效后同拍恢复即可。
+function collapseStackHeight(): void {
+  stackEl.style.transition = "none";
+  stackEl.style.height = "0px";
+  void stackEl.offsetHeight;
+  stackEl.style.transition = "";
+}
+
 function render(p: TaskCardUpdatePayload): void {
   if (!p.visible) {
     if (!shown) return;
@@ -202,15 +214,18 @@ function render(p: TaskCardUpdatePayload): void {
   countEl.hidden = !pageCollapsed;
 
   // keyed 重建 + 牌堆布局。收起分两段：过渡段卡片留在 DOM 播 card-sink
-  // （下滑 18px + 淡出，方向朝圆钮），shrinkTimer 到点统一「摘卡 + 缩窗」
-  // ——摘出渲染树的节点物理不可能上屏（CSS 裁剪在遮挡态实证不可靠，Sora
-  // 反馈轮）。展开（含收起→展开的重挂）照常挂载并播入场动画；
+  // （下滑 18px + 淡出，方向朝圆钮），shrinkTimer 到点统一「摘卡 + 牌堆归零
+  // + 缩窗」——摘出渲染树的节点物理不可能上屏（CSS 裁剪在遮挡态实证不可
+  // 靠，Sora 反馈轮）。展开（含收起→展开的重挂）照常挂载并播入场动画；
   // maxDeckHeight 有值时只挂载放得下的最新几张（圆钮活跃数照报全量）。
+  // 页面首次呈现就是收起态时不走过渡段（没有卡片在演下沉，收起定时器也
+  // 不会武装）——直接进收起稳态，否则卡片被挂进 DOM 后永不摘除（回归钉 C4）。
   const seen = new Set<string>();
   const frag = document.createDocumentFragment();
   const cap = p.maxDeckHeight;
   const pending: Array<{ el: HTMLElement; entry: TaskCardEntryPayload }> = [];
-  const collapseStarting = pageCollapsed && !wasCollapsed;
+  const wasHidden = !shown;
+  const collapseStarting = pageCollapsed && !wasCollapsed && !wasHidden;
   const remount = !pageCollapsed && wasCollapsed; // 收起→展开：重挂播入场
   let kept = 0;
   let maxKeptCardH = 0;
@@ -279,7 +294,6 @@ function render(p: TaskCardUpdatePayload): void {
     leaveTimer = null;
     wrapEl.classList.remove("leaving");
   }
-  const wasHidden = !shown;
   shown = true;
   wrapEl.hidden = false;
   if (wasHidden) wrapEl.classList.add("enter");
@@ -294,7 +308,11 @@ function render(p: TaskCardUpdatePayload): void {
     deckBottom = Math.max(deckBottom, bottom);
   }
   const deckH = kept > 0 ? deckBottom : 0;
-  stackEl.style.height = pageCollapsed && !collapseStarting ? "0px" : `${deckH}px`;
+  if (pageCollapsed && !collapseStarting) {
+    collapseStackHeight(); // 收起稳态：与缩窗同拍归零，不走过渡
+  } else {
+    stackEl.style.height = `${deckH}px`;
+  }
 
   // 窗口高度（透明窗：只对可见内容负责；macOS setSize 保持底边不动 +
   // body 底端对齐 → 圆钮的屏幕位置在收起/展开全程不动）
@@ -318,18 +336,20 @@ function render(p: TaskCardUpdatePayload): void {
       .catch((err: unknown) => console.error("taskcard setSize failed:", err));
   };
 
-  if (pageCollapsed && !wasCollapsed && wasHidden === false) {
-    // 刚收起：card-sink 过渡 250ms，收尾统一「摘卡 + 缩窗」
+  if (collapseStarting) {
+    // 刚收起：card-sink 过渡 250ms，收尾统一「摘卡 + 牌堆归零 + 缩窗」
     if (shrinkTimer === null) {
       shrinkTimer = window.setTimeout(() => {
         shrinkTimer = null;
         stackEl.classList.remove("collapsing");
         stackEl.replaceChildren(); // 摘卡（收起稳态：堆内零节点）
+        collapseStackHeight();
         setSizeTo(collapsedH);
       }, COLLAPSE_ANIM_MS);
     }
   } else if (pageCollapsed) {
-    // 已是收起态（含隐藏后复现）：直接按收起尺寸
+    // 已是收起态（含隐藏后复现、首帧即收起、过渡段内又来一份收起决策）：
+    // 牌堆高度已在上方瞬时归零，这里直接按收起尺寸
     if (shrinkTimer !== null) {
       window.clearTimeout(shrinkTimer);
       shrinkTimer = null;
