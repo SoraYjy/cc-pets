@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { clampDrag, splitVerticalTarget, type MonitorBounds } from "../drag";
+import {
+  clampDrag,
+  dragWinBottomLimit,
+  splitVerticalTarget,
+  type MonitorBounds,
+} from "../drag";
 import { CELL_W, PET_WIN_H, PET_WIN_W, headTopOf, spriteHeightOf, spriteMarginX } from "../pet-layout";
 import { dragViolations, type Rect } from "./invariants";
 import {
@@ -8,15 +13,18 @@ import {
   EDGE_GAP,
   MONITORS,
   ZOOMS,
-  reachablePetX,
-  reachablePetYTop,
   range,
+  reachablePetX,
   type MonitorCase,
 } from "./sweep";
 
-// L1 拖拽钳制扫描（回归机制第 1 步，Task 5）：对可达的每一个横向位置 ×
-// 每一档缩放 × 三种显示器配置，断言 spec.md §1.3 的 W5（助手精灵完整在屏内）。
-// 扫描按逻辑 px（sf = 1）。上界由 splitVerticalTarget 单独扫（头顶钳制线）。
+// L1 拖拽钳制扫描（回归机制第 1 步，Task 5/6）：对可达的每一个位置 × 每一档
+// 缩放 × 三种显示器配置，断言 spec.md §1.3 的 W5（助手精灵完整在屏内）。
+// 扫描按逻辑 px（sf = 1）。
+//
+// 扫的必须是**产品路径的组合**：横向取 clampDrag 的 x，纵向取
+// splitVerticalTarget 的 winY / shift。只扫 clampDrag 曾让我误判——它的纵向
+// 结果在产品里根本没被使用，底部那条「48px」限制是死代码。
 
 const toRect = (b: MonitorBounds): Rect => ({
   l: b.x,
@@ -25,17 +33,9 @@ const toRect = (b: MonitorBounds): Rect => ({
   b: b.y + b.height,
 });
 
-// 窗口左上角在 (x, y) 时精灵在屏幕上的矩形：水平居中、底部对齐窗口底
-function spriteAt(x: number, y: number, zoom: number): Rect {
-  const l = x + spriteMarginX(zoom);
-  const r = l + CELL_W * zoom;
-  const b = y + PET_WIN_H;
-  return { l, r, b, t: b - spriteHeightOf(zoom) };
-}
-
-function clampedSprite(m: MonitorCase, x: number, y: number, zoom: number): Rect {
-  const pos = clampDrag(
-    { x, y },
+function clampX(m: MonitorCase, x: number, zoom: number): number {
+  return clampDrag(
+    { x, y: 0 },
     PET_WIN_W,
     PET_WIN_H,
     m.workArea,
@@ -43,8 +43,7 @@ function clampedSprite(m: MonitorCase, x: number, y: number, zoom: number): Rect
     Number.NEGATIVE_INFINITY,
     spriteMarginX(zoom),
     EDGE_GAP,
-  );
-  return spriteAt(pos.x, pos.y, zoom);
+  ).x;
 }
 
 describe("L1 drag clamp sweep", () => {
@@ -54,19 +53,15 @@ describe("L1 drag clamp sweep", () => {
     for (const m of MONITORS) {
       for (const zoom of ZOOMS) {
         const { xLo, xHi } = reachablePetX(m.workArea, zoom);
-        // 纵向取屏中，避开底部（底部另有一枚单独的用例）
-        const yMid = m.workArea.y + Math.round(m.workArea.height / 3);
-        for (const x of range(xLo, xHi, 1)) {
+        const margin = spriteMarginX(zoom);
+        for (const x of [...range(xLo, xHi, 1), -1e9, 1e9]) {
           points++;
-          const found = dragViolations(clampedSprite(m, x, yMid, zoom), toRect(m.workArea), EDGE_GAP);
-          if (found.length > 0 && violations.length < 20) {
-            violations.push(`${m.name} zoom=${zoom} x=${x.toFixed(1)} → ${found.join("; ")}`);
-          }
-        }
-        // 两端各再狠拖一次：超出范围很多，确认钳制确实咬得住
-        for (const x of [-1e9, 1e9]) {
-          points++;
-          const found = dragViolations(clampedSprite(m, x, yMid, zoom), toRect(m.workArea), EDGE_GAP);
+          const clamped = clampX(m, x, zoom);
+          const found = dragViolations(
+            { l: clamped + margin, r: clamped + margin + CELL_W * zoom, t: 0, b: 1 },
+            toRect(m.workArea),
+            EDGE_GAP,
+          ).filter((v) => /W5: sprite (left|right)/.test(v));
           if (found.length > 0 && violations.length < 20) {
             violations.push(`${m.name} zoom=${zoom} x=${x} → ${found.join("; ")}`);
           }
@@ -77,42 +72,58 @@ describe("L1 drag clamp sweep", () => {
     expect(violations).toEqual([]);
   }, 30_000);
 
-  it("W5 head never crosses the work-area top line", () => {
+  it("W5 sprite stays on screen along the whole vertical drag path", () => {
     const failures: string[] = [];
+    let points = 0;
     for (const m of MONITORS) {
       for (const zoom of ZOOMS) {
-        // 抓取瞬间：窗口顶 500，精灵未滑动
-        const k = headTopOf(0, zoom, 0); // 头顶在窗口内的偏移
-        const win0Y = 500;
-        const cursor0Y = 1000;
+        const k = headTopOf(0, zoom, 0); // 头顶在窗口内的偏移（shift = 0 时）
         const line = m.workArea.y;
-        for (const dy of range(-2000, 2000, 7)) {
-          const r = splitVerticalTarget(cursor0Y + dy, cursor0Y, win0Y, 1, k, win0Y + k, line);
-          const head = r.winY + k + r.shift;
-          if (head < line - 1e-6 || r.winY < -1e-6) {
-            failures.push(`${m.name} zoom=${zoom} dy=${dy} winY=${r.winY} shift=${r.shift} head=${head}`);
+        const winBot = dragWinBottomLimit(m.workArea, PET_WIN_H, EDGE_GAP);
+        const spriteH = spriteHeightOf(zoom);
+        const margin = spriteMarginX(zoom);
+        // 两种抓取起点：屏中自然位；贴顶位（精灵已在窗内上滑，头顶钉在线上）
+        const midY = m.workArea.y + Math.round(m.workArea.height / 3);
+        const grabs = [
+          { name: "mid", win0Y: midY, head0: midY + k, cursor0Y: midY + 60 },
+          { name: "top-pinned", win0Y: 0, head0: line, cursor0Y: line - 40 },
+        ];
+        for (const g of grabs) {
+          for (const dy of range(-5000, 5000, 13)) {
+            points++;
+            const r = splitVerticalTarget(g.cursor0Y + dy, g.cursor0Y, g.win0Y, 1, k, g.head0, line, winBot);
+            const head = r.winY + k + r.shift;
+            const sprite: Rect = { l: margin, r: margin + CELL_W * zoom, t: head, b: head + spriteH };
+            // 本枚只看上下两边（横向由上一枚负责）：精灵的 x 在这里是随意摆的
+            const found = dragViolations(sprite, toRect(m.workArea), EDGE_GAP).filter(
+              (v) => /W5: sprite (top|bottom)/.test(v),
+            );
+            if ((found.length > 0 || r.winY < -1e-9) && failures.length < 20) {
+              failures.push(
+                `${m.name} zoom=${zoom} from ${g.name} dy=${dy} winY=${r.winY.toFixed(1)} shift=${r.shift.toFixed(1)} → ${found.join("; ") || "winY < 0"}`,
+              );
+            }
           }
         }
       }
     }
-    expect(failures.slice(0, 20)).toEqual([]);
+    expect(points).toBeGreaterThan(10_000);
+    expect(failures).toEqual([]);
   }, 30_000);
 
-  // 已知 bug（spec.md §1.3 W5 底边，Task 6 修复，Sora 已批准）：底部钳制沿用
-  // 「窗口至少留 48px」的旧口径，而精灵贴在窗口底部——贴底时精灵整只在屏外。
-  it.fails("W5 sprite stays above the bottom edge", () => {
-    const violations: string[] = [];
+  it("dragging hard to the bottom leaves the sprite resting just above the limit", () => {
     for (const m of MONITORS) {
       for (const zoom of ZOOMS) {
-        const yBot = reachablePetYTop(m.workArea, zoom);
-        const sprite = clampedSprite(m, 0, 1e9, zoom);
-        violations.push(
-          ...dragViolations(sprite, toRect(m.workArea), EDGE_GAP).map(
-            (v) => `${m.name} zoom=${zoom} yBot=${yBot} → ${v}`,
-          ),
-        );
+        const k = headTopOf(0, zoom, 0);
+        const line = m.workArea.y;
+        const winBot = dragWinBottomLimit(m.workArea, PET_WIN_H, EDGE_GAP);
+        // 从贴顶位一路拖到底：窗口停在下限，精灵归位，脚离工作区下缘 12px
+        const r = splitVerticalTarget(1e6, line - 40, 0, 1, k, line, line, winBot);
+        expect(r.winY, `${m.name} zoom=${zoom}`).toBeCloseTo(winBot, 6);
+        expect(r.shift, `${m.name} zoom=${zoom}`).toBeCloseTo(0, 6);
+        const feet = r.winY + k + r.shift + spriteHeightOf(zoom);
+        expect(feet, `${m.name} zoom=${zoom}`).toBeCloseTo(m.workArea.y + m.workArea.height - EDGE_GAP, 6);
       }
     }
-    expect(violations).toEqual([]);
-  }, 30_000);
+  });
 });

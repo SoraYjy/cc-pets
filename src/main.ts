@@ -10,7 +10,7 @@ import {
 } from "@tauri-apps/api/window";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { clampPetZoom } from "./theme";
-import { clampDrag, grabOffset, roundPhysical, splitVerticalTarget, type MonitorBounds, type Physical } from "./drag";
+import { clampDrag, dragWinBottomLimit, grabOffset, roundPhysical, splitVerticalTarget, type MonitorBounds, type Physical } from "./drag";
 import {
   isPermissionGranted,
   requestPermission,
@@ -1525,8 +1525,8 @@ function setupGlobalErrorHooks(): void {
 // 越出窗口边界——拖拽中 pet 窗必为 key，事件流不会断。保险丝：onFocusChanged
 // 在拖拽中失焦 → 立即结束拖拽（见 setupListeners），防止事件流意外中断时
 // 手势状态卡死（rAF 永远跟光标走）。
-const DRAG_VISIBLE_MARGIN_PX = 48; // 猫离屏前至少保留的可见像素（底——横向已改精灵口径）
-const DRAG_EDGE_GAP_PX = 12; // 横向钳制：精灵与屏缘的小间隙（Codex 同款，逻辑 px）
+const DRAG_VISIBLE_MARGIN_PX = 48; // clampDrag 的 margin：精灵口径下不参与产品路径（只喂横向 x），留给旧口径
+const DRAG_EDGE_GAP_PX = 12; // 精灵与屏缘的小间隙：左右与底部同口径（Codex 同款，逻辑 px）
 const MONITOR_BOUNDS_REFRESH_MS = 500; // 拖拽中显示器可见区的刷新周期（跨屏）
 const MENUBAR_FALLBACK_LOGICAL_PX = 24; // workArea 缺失时的菜单栏常高兜底
 
@@ -1609,9 +1609,10 @@ function dragTick(): void {
       if (!dragging) return;
       // 刚性拖拽不变量：origin_new = cursor_new − (cursor₀ − origin₀)，
       // 抓取点相对屏幕不动——公式是「减」，加号会让首帧瞬移 2×grabOffset。
+      // **只取横向结果（target.x）**：纵向位置来自下面的 splitVerticalTarget
+      // （增量式 + 顶部精灵上滑 + 底部下限），clampDrag 自己的 y 不参与落窗。
       // 顶界不在此钳：AppKit 对负 y 会无声拍回屏幕顶（setFrameTopLeftPoint →
-      // constrainFrameRect），「窗口顶越顶」根本不可达——传 −Inf 只保留左右/
-      // 底部 48px 口径，顶部分离给 splitVerticalTarget（精灵窗内上滑）。
+      // constrainFrameRect），「窗口顶越顶」根本不可达——传 −Inf 即可。
       const target = clampDrag(
         { x: cursor.x - dragGrabOffset.x, y: cursor.y - dragGrabOffset.y },
         dragWinSize.width,
@@ -1620,7 +1621,7 @@ function dragTick(): void {
         DRAG_VISIBLE_MARGIN_PX,
         Number.NEGATIVE_INFINITY,
         // 横向按精灵钳（圆钮轮 #3，Codex 同款）：精灵完整留屏内、离屏缘
-        // 12 逻辑 px 就停——窗体透明边可悬挂屏外（margin 口径仅剩纵向）。
+        // 12 逻辑 px 就停——窗体透明边可悬挂屏外。
         // 精灵侧位随缩放走：scale 围绕 bottom-center，水平居中不变
         // （公式在 pet-layout.ts 的 spriteMarginX）。
         spriteMarginX(clampPetZoom(petZoom)) * dragSf,
@@ -1630,6 +1631,8 @@ function dragTick(): void {
       // 屏幕顶后，剩余向上位移转精灵窗内上滑（shift 加深），猫头贴线即停。
       // 重抓瞬间 dy=0 → 原值返回，位置连续（旧绝对式会把 shift 归零重算，
       // 猫瞬移回老钳制位——「跳回限制位置」实修）。
+      // 底部下限（必填）：AppKit 不拦屏幕下方——没有它助手能被整只拖出屏外
+      // 且抓不回来。与横向同口径：窗口底（= 精灵脚）离工作区下缘 12px 即停。
       const split = splitVerticalTarget(
         cursor.y,
         dragCursor0Y,
@@ -1638,6 +1641,7 @@ function dragTick(): void {
         dragHeadOffsetPx / dragSf,
         dragWin0Y / dragSf + dragHeadOffsetPx / dragSf + elemYShift,
         dragBounds.y / dragSf,
+        dragWinBottomLimit(dragBounds, dragWinSize.height, DRAG_EDGE_GAP_PX * dragSf) / dragSf,
       );
       const shiftChanged = split.shift !== elemYShift;
       if (
