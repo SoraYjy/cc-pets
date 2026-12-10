@@ -68,11 +68,11 @@ describe("splitVerticalTarget", () => {
     // 停在高位：win₀=0、shift₀=LINE-K=-140.45（head₀=33）。重抓瞬间必须
     // 原值返回，不得像旧绝对式那样把 shift 归零重算（猫瞬移回老钳制位）。
     const head0 = LINE;
-    const r = splitVerticalTarget(300, 300, 0, SF, K, head0, LINE);
+    const r = splitVerticalTarget(300, 300, 0, SF, K, head0, LINE, Number.POSITIVE_INFINITY);
     expect(r.winY).toBe(0);
     expect(r.shift).toBeCloseTo(head0 - 0 - K, 2); // = LINE-K
     // 停在屏中部：win₀=1000 物理（500 逻辑）、shift₀=0（head₀=500+K=673.45）
-    const mid = splitVerticalTarget(1100, 1100, 1000, SF, K, 673.45, LINE);
+    const mid = splitVerticalTarget(1100, 1100, 1000, SF, K, 673.45, LINE, Number.POSITIVE_INFINITY);
     expect(mid.winY).toBe(1000);
     expect(mid.shift).toBeCloseTo(0, 2);
   });
@@ -80,7 +80,7 @@ describe("splitVerticalTarget", () => {
   it("tracks the cursor 1:1 while the window has headroom", () => {
     // 中部下拖 100 物理（dy=50 逻辑）：窗口跟到 550 逻辑（=1100 物理），
     // shift 冻结在初值 0
-    const r = splitVerticalTarget(1200, 1100, 1000, SF, K, 673.45, LINE);
+    const r = splitVerticalTarget(1200, 1100, 1000, SF, K, 673.45, LINE, Number.POSITIVE_INFINITY);
     expect(r.winY).toBe(1100);
     expect(r.shift).toBeCloseTo(0, 2);
   });
@@ -89,11 +89,11 @@ describe("splitVerticalTarget", () => {
     // 从中部（win₀=500 逻辑, head₀=673.45）上推 600 物理（dy=-300）：
     // head=373.45>33 未贴线 → winY=max(200,0)=200 逻辑（400 物理），
     // shift 冻结 0（窗口先承接全部位移）
-    const a = splitVerticalTarget(500, 1100, 1000, SF, K, 673.45, LINE);
+    const a = splitVerticalTarget(500, 1100, 1000, SF, K, 673.45, LINE, Number.POSITIVE_INFINITY);
     expect(a.winY).toBe(400);
     expect(a.shift).toBeCloseTo(0, 2);
     // 推过头：desired=-326.55<线 → 钳线；win₀ 用尽 → winY=0，shift=LINE-K
-    const b = splitVerticalTarget(-200, 1100, 1000, SF, K, 673.45, LINE);
+    const b = splitVerticalTarget(-200, 1100, 1000, SF, K, 673.45, LINE, Number.POSITIVE_INFINITY);
     expect(b.winY).toBe(0);
     expect(b.shift).toBeCloseTo(LINE - K, 2);
   });
@@ -101,10 +101,34 @@ describe("splitVerticalTarget", () => {
   it("hands motion back to the window smoothly on the way down", () => {
     // 贴线（shift₀=LINE-K）后下拖 100 物理（=50 逻辑）：窗口先伸出去 50，
     // shift 冻结——head = 0+50/2+K+(LINE-K) = 25+LINE ✓ 连续
-    const r = splitVerticalTarget(100, 0, 0, SF, K, LINE, LINE);
+    const r = splitVerticalTarget(100, 0, 0, SF, K, LINE, LINE, Number.POSITIVE_INFINITY);
     expect(r.winY).toBe(100);
     expect(r.shift).toBeCloseTo(LINE - K, 2);
     expect(r.winY / SF + K + r.shift).toBeCloseTo(LINE + 50, 2);
+  });
+
+  // 底部下限（Task 6，Sora 批准）。产品路径原本对下方没有任何限制：纵向
+  // 位置取自本函数而不是 clampDrag，而这里只有 max(…, 0)。AppKit 实测不拦
+  // 屏幕下方——助手能被整只拖出屏外，然后鼠标抓不回来。
+  it("stops the window at the bottom limit and keeps the sprite in its natural spot", () => {
+    // 中部（win₀=500 逻辑）下拖 1000 逻辑，下限 880 逻辑：窗口停在下限
+    const r = splitVerticalTarget(2100, 1100, 1000, SF, K, 673.45, LINE, 880);
+    expect(r.winY).toBe(1760); // 880 × 2
+    expect(r.shift).toBeCloseTo(0, 2);
+  });
+
+  it("releases an upward shift once the window reaches the bottom limit", () => {
+    // 贴线后（shift₀=LINE-K，精灵在窗内上滑过）一路拖过下限：窗口停在下限，
+    // 头顶继续下滑直到归位（shift → 0）——脚回到窗口底，精灵不会被顶出视口
+    const r = splitVerticalTarget(5000, 0, 0, SF, K, LINE, LINE, 880);
+    expect(r.winY).toBe(1760);
+    expect(r.shift).toBeCloseTo(0, 2);
+  });
+
+  it("keeps tracking the cursor above the bottom limit", () => {
+    const r = splitVerticalTarget(1200, 1100, 1000, SF, K, 673.45, LINE, 880);
+    expect(r.winY).toBe(1100);
+    expect(r.shift).toBeCloseTo(0, 2);
   });
 });
 
@@ -255,6 +279,17 @@ describe("clampDrag sprite-aware horizontal", () => {
   it("mirrors on the left edge", () => {
     const pos = clampDrag({ x: -800, y: 100 }, 288, 312, B, 48, undefined, 48, 12);
     expect(pos.x).toBe(12 - 48); // -36：窗左悬挂 36px，精灵左缘 = 12
+  });
+
+  it("stops the sprite 12px above the work-area bottom", () => {
+    // 底部与左右同口径（Task 6，Sora 批准）：窗口底 = 精灵脚 → 离工作区下缘 12px 即停
+    const pos = clampDrag({ x: 500, y: 99999 }, 288, 312, B, 48, undefined, 48, 12);
+    expect(pos.y + 312).toBe(B.y + B.height - 12);
+  });
+
+  it("keeps the legacy window-margin bottom when sprite params are absent", () => {
+    // 不传精灵参数的调用方保持 v1.3 的旧口径（窗口至少留 48px）
+    expect(clampDrag({ x: 500, y: 99999 }, 288, 312, B, 48).y).toBe(B.y + B.height - 48);
   });
 
   it("keeps window-margin semantics when sprite params absent (compat)", () => {
