@@ -87,3 +87,8 @@ export function range(lo: number, hi: number, step: number): number[] {
   out.push(hi);
   return out;
 }
+
+// 头顶留白（cellHeadGapPx）：精灵格顶到真实头顶（第一个不透明像素）的距离，
+// 运行时从蒙版量取，随皮肤变。默认像素猫实测 45，lynn 皮肤约占格高四分之一。
+// 拖拽的头顶钳制线是给**真实头顶**的；换算到格顶要减掉 gap × zoom。
+export const HEAD_GAPS = [45, 52];
