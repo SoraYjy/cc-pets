@@ -15,7 +15,9 @@ import { fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url)); // <repo>/src/regress
 const START_TIMEOUT_MS = 90_000;
-const REQUEST_TIMEOUT_MS = 60_000;
+// 按指令类型设超时。eval / snapshot 正常是毫秒级；load 要等 WebKit 起进程与
+// 页面加载，给得宽。超时一律判阻塞——不是产品行为的问题。
+const REQUEST_TIMEOUT_MS = { load: 60_000, snapshot: 15_000, quit: 3_000, eval: 8_000 };
 const EVENT_RING = 12;
 
 export function regressRoot() {
@@ -41,6 +43,7 @@ export function startPageRunner() {
     let buf = "";
     let stderr = "";
     let settled = false;
+    let stalled = null; // 首次停摆的 BLOCKED 错误；置位后熔断
 
     const eventTrail = () =>
       events.length ? `\n最近事件：${events.slice(-EVENT_RING).map((e) => JSON.stringify(e)).join(" | ")}` : "";
@@ -114,11 +117,22 @@ export function startPageRunner() {
 
     function send(cmd) {
       return new Promise((res, rej) => {
+        // 熔断：一条请求停摆后，执行器已不可信——后续请求立即以同一个阻塞
+        // 原因失败，不再各自空等（否则整轮会被吊死好几分钟）。
+        if (stalled) {
+          rej(stalled);
+          return;
+        }
         const id = nextId++;
+        const limit = REQUEST_TIMEOUT_MS[cmd.cmd] ?? REQUEST_TIMEOUT_MS.eval;
         const timer = setTimeout(() => {
           pending.delete(id);
-          rej(new Error(`BLOCKED: 执行器响应超时（${cmd.cmd}）${eventTrail()}`));
-        }, REQUEST_TIMEOUT_MS);
+          stalled = new Error(
+            `BLOCKED: 执行器停摆（${cmd.cmd} 超过 ${limit / 1000} 秒未响应，后续请求不再发出）${eventTrail()}`,
+          );
+          failAll(stalled);
+          rej(stalled);
+        }, limit);
         pending.set(id, { resolve: res, reject: rej, timer });
         child.stdin.write(`${JSON.stringify({ id, ...cmd })}\n`);
       });

@@ -80,3 +80,21 @@ it("drives the real taskcard page in an off-screen WebKit", async () => {
   expect(shot.px[0]).toBe(Math.round(viewport.actual[0] * info.scaleFactor));
   expect(shot.px[1]).toBe(Math.round(viewport.actual[1] * info.scaleFactor));
 }, 60_000);
+
+// 停摆必须表现为「阻塞」而不是把整轮吊死（spec.md §1.6 规则 1）。实机在高
+// 负载下见过一次：vitest 30 秒判超时后，测试里的请求仍挂了四分多钟。这里用
+// 「把页面 JS 线程卡住 30 秒的求值」模拟停摆——不依赖机器当时忙不忙。
+// 必须是本文件最后一枚：它会让执行器熔断。
+it("a stalled page reports BLOCKED and later requests fail fast", async () => {
+  const started = Date.now();
+  await expect(
+    runner.eval("var t = Date.now(); while (Date.now() - t < 30000) {} return 1"),
+  ).rejects.toThrow(/^BLOCKED: 执行器停摆/);
+  const firstMs = Date.now() - started;
+  expect(firstMs, "停摆应在十几秒内被判出").toBeLessThan(20_000);
+
+  // 熔断：之后的请求立即以同一个阻塞原因失败，不再各自空等
+  const again = Date.now();
+  await expect(runner.eval("return 1")).rejects.toThrow(/^BLOCKED: 执行器停摆/);
+  expect(Date.now() - again, "熔断后的请求应立即失败").toBeLessThan(1_000);
+}, 60_000);
