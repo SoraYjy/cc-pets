@@ -3,7 +3,15 @@ import { describe, expect, it } from "vitest";
 import { computePlacement } from "../placement";
 import { PET_WIN_W, headTopOf } from "../pet-layout";
 import { placementViolations, type PlacementCtx, type Rect } from "./invariants";
-import { CARD, MONITORS, ZOOMS, type MonitorCase, reachablePetX, reachablePetYTop } from "./sweep";
+import {
+  CARD,
+  HEAD_GAPS,
+  MONITORS,
+  ZOOMS,
+  type MonitorCase,
+  reachablePetX,
+  reachablePetYTop,
+} from "./sweep";
 
 // L1 放置扫描（回归机制第 1 步，Task 5）：对「助手能到达的每一个位置 ×
 // 每一档缩放 × 三种显示器配置」跑 computePlacement，断言 spec.md §1.3 的
@@ -12,9 +20,7 @@ import { CARD, MONITORS, ZOOMS, type MonitorCase, reachablePetX, reachablePetYTo
 
 const Y_STEP = 16;
 
-function* petPositions(m: MonitorCase, zoom: number): Generator<{ x: number; headTop: number }> {
-  const { xLo, xHi } = reachablePetX(m.workArea, zoom);
-  const yBot = reachablePetYTop(m.workArea, zoom);
+function xsAcross(xLo: number, xHi: number): number[] {
   const xs: number[] = [];
   for (let i = 0; ; i++) {
     const x = xLo + i;
@@ -24,24 +30,45 @@ function* petPositions(m: MonitorCase, zoom: number): Generator<{ x: number; hea
     }
     xs.push(x);
   }
-  for (let y = 0; y <= yBot; y += Y_STEP) {
-    const natural = headTopOf(y, zoom, 0);
-    // 头顶的可达位置（splitVerticalTarget 的钳制语义）：
-    //   • 自然位置在钳制线之上（放大且贴顶）→ 精灵在窗内下滑，头顶钉在线上；
-    //   • 窗口顶被 AppKit 钳在屏顶（y = 0）后继续上拖 → 精灵在窗内上滑，
-    //     头顶从自然位置一路降到钳制线，这段中间位置也都可达；
-    //   • 其余 → 头顶就是自然位置。
-    const heads =
-      natural < m.workAreaTop
-        ? [m.workAreaTop]
-        : y === 0
-          ? Array.from({ length: Math.ceil((natural - m.workAreaTop) / Y_STEP) + 1 }, (_, i) =>
-              Math.max(m.workAreaTop, natural - i * Y_STEP),
-            )
-          : [natural];
-    for (const headTop of heads) {
+  return xs;
+}
+
+// 从 from 递减到 to（含两端）
+function downFrom(from: number, to: number, step: number): number[] {
+  const out: number[] = [];
+  for (let v = from; v > to; v -= step) out.push(v);
+  out.push(to);
+  return out;
+}
+
+/** 生产口径下头顶（格顶）的可达最低值：真实头顶贴在钳制线上 */
+function lowestHeadTop(m: MonitorCase, zoom: number, headGap: number): number {
+  return m.workAreaTop - headGap * zoom;
+}
+
+// 助手窗口能到达的每一个 (x, headTop)。headTop 是精灵**格顶**的屏幕 y，
+// 即 computePlacement 实际收到的那个值（main.ts 的 headTopOf）。
+//
+// 纵向按 splitVerticalTarget 的真实语义建模：
+//   • 窗口顶在屏内时（winY > 0），精灵未滑动，头顶 = 自然位置；
+//   • 窗口顶贴着屏顶（winY = 0）后继续上拖，精灵在窗内上滑，头顶从自然位置
+//     一路降到「真实头顶贴线」。钳制线是给真实头顶的，所以格顶的最低值是
+//     workAreaTop − gap × zoom——可以低于菜单栏下缘，放大时甚至为负。
+//     此前这里按「头顶不低于菜单栏下缘」建模，与生产口径不符，导致扫描从
+//     未进入侧翻分支（整轮评审 Important 3）。
+function* petPositions(m: MonitorCase, zoom: number): Generator<{ x: number; headTop: number }> {
+  const { xLo, xHi } = reachablePetX(m.workArea, zoom);
+  const yBot = reachablePetYTop(m.workArea, zoom);
+  const xs = xsAcross(xLo, xHi);
+  const natural = headTopOf(0, zoom, 0);
+  for (const headGap of HEAD_GAPS) {
+    for (const headTop of downFrom(natural, lowestHeadTop(m, zoom, headGap), Y_STEP)) {
       for (const x of xs) yield { x, headTop };
     }
+  }
+  for (let y = Y_STEP; y <= yBot; y += Y_STEP) {
+    const headTop = headTopOf(y, zoom, 0);
+    for (const x of xs) yield { x, headTop };
   }
   // 步进可能越过下端点：补上贴底那一行
   const headBot = headTopOf(yBot, zoom, 0);
@@ -95,29 +122,39 @@ describe("L1 placement sweep", () => {
     expect(violations).toEqual([]);
   }, 30_000);
 
-  it("the sweep actually reaches every edge of every monitor", () => {
-    // 反例钉（防空转）：每个显示器的左右极限、贴顶、贴底都必须被上面的扫描覆盖到
+  it("the sweep actually reaches every edge, the pinned top, and the side branch", () => {
+    // 反例钉（防空转）：每个显示器的左右极限、贴顶最低点、贴底都必须被扫到；
+    // 放大到 1.5 倍贴顶时真实头顶贴线，格顶在显示器顶之上——产品在这时走
+    // 侧翻分支，扫描必须真的进得去（此前从未进入，侧翻的 W2 是死代码）。
     for (const m of MONITORS) {
       for (const zoom of ZOOMS) {
         const { xLo, xHi } = reachablePetX(m.workArea, zoom);
-        let sawLo = false;
-        let sawHi = false;
-        let sawTop = false;
-        let sawBottom = false;
         const yBot = reachablePetYTop(m.workArea, zoom);
         const headBot = headTopOf(yBot, zoom, 0);
+        const lowest = HEAD_GAPS.map((gap) => lowestHeadTop(m, zoom, gap));
+        let sawLo = false;
+        let sawHi = false;
+        let sawBottom = false;
+        const seenLowest = new Set<number>();
+        let sidePoints = 0;
         for (const pos of petPositions(m, zoom)) {
           sawLo ||= Math.abs(pos.x - xLo) < 1e-9;
           sawHi ||= Math.abs(pos.x - xHi) < 1e-9;
-          sawTop ||= pos.headTop === m.workAreaTop;
           sawBottom ||= pos.headTop === headBot;
+          lowest.forEach((h, i) => {
+            if (pos.headTop === h) seenLowest.add(i);
+          });
+          if (pos.headTop - CARD.gap <= m.mon.y) sidePoints++;
         }
-        expect({ sawLo, sawHi, sawTop, sawBottom }, `${m.name} zoom=${zoom}`).toEqual({
+        expect({ sawLo, sawHi, sawBottom }, `${m.name} zoom=${zoom}`).toEqual({
           sawLo: true,
           sawHi: true,
-          sawTop: true,
           sawBottom: true,
         });
+        expect(seenLowest.size, `${m.name} zoom=${zoom} 贴顶最低点`).toBe(HEAD_GAPS.length);
+        if (zoom === 1.5) {
+          expect(sidePoints, `${m.name} zoom=1.5 应进入侧翻分支`).toBeGreaterThan(0);
+        }
       }
     }
   }, 30_000);

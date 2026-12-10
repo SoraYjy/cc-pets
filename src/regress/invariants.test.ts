@@ -141,6 +141,12 @@ describe("dragViolations", () => {
   it("sprite touching the right edge", () => {
     expect(ids(dragViolations({ l: 1570, t: 100, r: 1728, b: 1105 }, BOUNDS, 12))).toEqual(["W5"]);
   });
+  it("sprite crossing the left edge", () => {
+    expect(ids(dragViolations({ l: 4, t: 100, r: 172, b: 1105 }, BOUNDS, 12))).toEqual(["W5"]);
+  });
+  it("sprite poking above the work-area top", () => {
+    expect(ids(dragViolations({ l: 12, t: 20, r: 180, b: 1105 }, BOUNDS, 12))).toEqual(["W5"]);
+  });
   it("sprite below the bottom edge", () => {
     expect(ids(dragViolations({ l: 12, t: 100, r: 180, b: 1200 }, BOUNDS, 12))).toEqual(["W5"]);
   });
