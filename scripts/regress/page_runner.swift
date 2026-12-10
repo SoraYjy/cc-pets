@@ -43,7 +43,9 @@ func nowStamp() -> Double { Date().timeIntervalSince1970 }
 final class Runner: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
   var web: WKWebView!
   var host: AlwaysVisibleWindow!
-  var loadId: Int?
+  // 在途导航 → 请求号。按导航对象对应：新导航会取消在途的旧导航，单槽的
+  // 「最近一次 load」会把旧导航的失败回给新请求（评审实证）。
+  var pendingLoads: [ObjectIdentifier: Int] = [:]
 
   override init() {
     super.init()
@@ -96,8 +98,7 @@ final class Runner: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
   }
   func webView(_ webView: WKWebView, didFinish n: WKNavigation!) {
     emit(["ev": "navFinish", "t": nowStamp()])
-    guard let id = loadId else { return }
-    loadId = nil
+    guard let n = n, let id = pendingLoads.removeValue(forKey: ObjectIdentifier(n)) else { return }
     emit([
       "id": id, "ok": true,
       "value": [
@@ -107,14 +108,13 @@ final class Runner: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
     ])
   }
   func webView(_ webView: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError e: Error) {
-    failLoad(e)
+    failLoad(n, e)
   }
   func webView(_ webView: WKWebView, didFail n: WKNavigation!, withError e: Error) {
-    failLoad(e)
+    failLoad(n, e)
   }
-  private func failLoad(_ e: Error) {
-    guard let id = loadId else { return }
-    loadId = nil
+  private func failLoad(_ n: WKNavigation?, _ e: Error) {
+    guard let n = n, let id = pendingLoads.removeValue(forKey: ObjectIdentifier(n)) else { return }
     emit(["id": id, "ok": false, "error": "load failed: \(e)"])
   }
 
@@ -137,11 +137,20 @@ final class Runner: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         cc.addUserScript(WKUserScript(source: stub, injectionTime: .atDocumentStart, forMainFrameOnly: true))
       }
       setViewport((o["w"] as? Double) ?? 300, (o["h"] as? Double) ?? 140)
+      // 在途的旧导航被新导航取代后，WebKit 不一定会回报它的失败（实测：连发两个
+      // load，第一个没有任何回调）。先替旧请求结案，不让它挂到驱动的超时。
+      for (key, oldId) in pendingLoads {
+        emit(["id": oldId, "ok": false, "error": "load superseded by a newer load"])
+        pendingLoads.removeValue(forKey: key)
+      }
       guard let urlStr = o["url"] as? String, let url = URL(string: urlStr) else {
         emit(["id": id, "ok": false, "error": "load: bad url"]); return
       }
-      loadId = id
-      web.load(URLRequest(url: url))
+      if let nav = web.load(URLRequest(url: url)) {
+        pendingLoads[ObjectIdentifier(nav)] = id
+      } else {
+        emit(["id": id, "ok": false, "error": "load failed: navigation did not start"])
+      }
 
     case "eval":
       // 调用方给的是函数体；结果经 JSON 往返，undefined/null 一律为 null

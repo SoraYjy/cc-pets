@@ -99,15 +99,19 @@ beforeEach(async () => {
       `页面不可见（visibilityState=${visibility}），几何与动画断言不可信`,
     );
   }
-});
+}, 90_000); // 比驱动的加载超时（60s）长：让「阻塞」先于裸的钩子超时出现
 
 afterEach(async () => {
+  // 只吞「页面已不可用」的求值错误（beforeEach 已经报过错）；断言失败必须
+  // 照常抛出。曾经把断言也包在 try 里——守卫从不生效，页面调了白名单之外
+  // 的命令也全绿（整轮评审的 Critical）。
+  let unexpected: string[];
   try {
-    const unexpected = await runner.eval<string[]>("return window.__regress.unexpected");
-    expect(unexpected, "页面调用了桩白名单之外的 Tauri 命令").toEqual([]);
+    unexpected = await runner.eval<string[]>("return window.__regress.unexpected");
   } catch {
-    // 页面已不可用：beforeEach 已经报过错，这里不重复制造噪音
+    return;
   }
+  expect(unexpected, "页面调用了桩白名单之外的 Tauri 命令").toEqual([]);
 });
 
 async function update(
@@ -132,7 +136,17 @@ async function anchor(shiftX: number): Promise<void> {
   );
 }
 
-const collect = (): Promise<TaskcardState> => runner.eval<TaskcardState>(TASKCARD_COLLECTOR);
+// 每次取状态都核对页面可见（spec 1.6 规则 3）：窗口被 WebKit 判为遮挡时
+// 动画时间线冻结在 0，几何与动画断言不可信——判阻塞，不判通过。
+const collect = async (): Promise<TaskcardState> => {
+  const state = await runner.eval<TaskcardState>(TASKCARD_COLLECTOR);
+  if (state.visibility !== "visible") {
+    throw new RegressBlockedError(
+      `页面不可见（visibilityState=${state.visibility}），几何与动画断言不可信`,
+    );
+  }
+  return state;
+};
 
 /** 展开到稳态：等到卡数到位，再等尺寸不变且无动画。有高度上限时卡数
  * 取决于各卡实际高度，只能等「至少挂了一张」 */
@@ -149,12 +163,15 @@ async function expandTo(entries: Entry[], maxDeckHeight: number | null = null): 
   return collect();
 }
 
-/** 收起到稳态：堆内节点清零是确定的终点标记（与缩窗同一个定时器回调） */
+/** 收起到稳态。「堆内节点清零」是终点标记（与缩窗同一个定时器回调），但它在
+ * 全新页面上恒真——所以还要等「窗口真的缩成了收起高度」，这才证明页面处理
+ * 了这份决策（防空转②：事件落空时不能空转通过）。 */
 async function collapseTo(entries: Entry[]): Promise<TaskcardState> {
   await update(entries, true, null);
   await waitFor(runner, "return document.getElementById('task-stack').children.length === 0", {
     timeoutMs: SETTLE_MS,
   });
+  await waitFor(runner, `return window.innerHeight === ${TOGGLE_BLOCK}`, { timeoutMs: SETTLE_MS });
   await waitFor(runner, STABLE, { timeoutMs: SETTLE_MS });
   return collect();
 }
@@ -165,6 +182,11 @@ describe("taskcard page (L2, real WebKit)", () => {
       const state = await expandTo(E(n));
       // 防空转①：先确认确实看到了预期数量的卡
       expect(state.cards.length).toBe(n);
+
+      // C1 的文本部分：每张卡显示项目名与活动行。卡数对了、内容错了也要红。
+      expect(state.cardTexts).toEqual(
+        Array.from({ length: n }, (_, i) => ({ project: `proj-${i + 1}`, activity: "Bash: npm test" })),
+      );
 
       expect(cardCountViolations(state.cards.length, n, Number.POSITIVE_INFINITY)).toEqual([]);
       expect(cardsInsideViewport(state.cards, state.viewport)).toEqual([]);
@@ -223,7 +245,13 @@ describe("taskcard page (L2, real WebKit)", () => {
   // DOM 却永不摘除——收起定时器只在「页面此前已呈现」时才武装。
   it("first reveal already collapsed mounts no cards: C4", async () => {
     const state = await collapseTo(E(2));
+    // 防空转：全新页面上「堆内零节点」恒真，必须同时看到页面确实呈现了收起态
+    expect(state.wrapHidden).toBe(false);
+    expect(state.viewport.b).toBe(TOGGLE_BLOCK);
+    expect(state.toggleClasses.split(/\s+/)).toContain("collapsed");
+    expect(state.countText).toBe("2");
     expect(state.stackChildren).toBe(0);
+    expect(state.cards).toEqual([]);
   }, 30_000);
 
   // 回归钉（夹具截图发现，Task 7 修复）：收起定时器的回调曾只摘卡、缩窗，
@@ -309,10 +337,26 @@ describe("taskcard page (L2, real WebKit)", () => {
     const state = await expandTo([DONE]);
     expect(state.cards.length).toBe(1);
     expect(state.runningCount).toBe(0);
+    // 完成态：显示项目名，没有活动行（不渲染空行）
+    expect(state.cardTexts).toEqual([{ project: "proj-done", activity: null }]);
     const cls = await runner.eval<string>(
       "return document.querySelector('.task-card').className",
     );
     expect(cls.split(/\s+/)).toContain("done");
+  }, 30_000);
+
+  // C6 的后半句：必要的清理不依赖 rAF。夹具窗口恒可见，rAF 永远会触发，
+  // 直接测是测不出来的——把 rAF 换成永不回调（模拟窗口被遮挡时 WebKit 的行为），
+  // 收起与展开仍须在期限内到达稳态。
+  it("collapse and expand reach steady state without requestAnimationFrame", async () => {
+    await expandTo(E(2));
+    await runner.eval("window.requestAnimationFrame = function () { return 0; }; return 1");
+    const collapsed = await collapseTo(E(2));
+    expect(collapsed.stackChildren).toBe(0);
+    expect(collapsed.viewport.b).toBe(TOGGLE_BLOCK);
+    const expanded = await expandTo(E(2));
+    expect(expanded.cards.length).toBe(2);
+    expect(expanded.viewport.b).toBeGreaterThan(TOGGLE_BLOCK);
   }, 30_000);
 
   it("hiding fades out then hides the window", async () => {

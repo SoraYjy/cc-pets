@@ -76,16 +76,21 @@ export async function waitFor<T>(
 //
 // 不能用执行器的导航完成信号代替——实测它可能先于模块脚本执行到达，
 // 此时发出的事件会落空。
-export function waitReady(
+// 就绪是前提：等不到不是「产品行为不符」，是「无从验证」——判阻塞。
+export async function waitReady(
   runner: PageRunner,
   opts: { listens: number; timeoutMs?: number },
-): Promise<unknown> {
-  return waitFor(
-    runner,
-    `return document.readyState === "complete" && !!window.__regress &&
-      window.__regress.calls.filter(function (c) { return c.slice(-7) === "|listen"; }).length >= ${opts.listens}`,
-    { timeoutMs: opts.timeoutMs ?? 10_000 },
-  );
+): Promise<void> {
+  try {
+    await waitFor(
+      runner,
+      `return document.readyState === "complete" && !!window.__regress &&
+        window.__regress.calls.filter(function (c) { return c.slice(-7) === "|listen"; }).length >= ${opts.listens}`,
+      { timeoutMs: opts.timeoutMs ?? 10_000 },
+    );
+  } catch (err) {
+    throw new RegressBlockedError(`页面未就绪（${(err as Error).message}）`);
+  }
 }
 
 // 稳态：页面上没有进行中的动画与过渡
