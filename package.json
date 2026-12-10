@@ -10,7 +10,8 @@
     "tauri": "tauri",
     "test": "vitest run",
     "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
-    "test:all": "npm run test && npm run test:rust"
+    "test:all": "npm run test && npm run test:rust",
+    "regress": "vitest run src/regress"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",

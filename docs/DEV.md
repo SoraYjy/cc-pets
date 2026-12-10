@@ -5,16 +5,24 @@
 ## 测试与回归
 
 ```bash
-npm run test:all   # 全量回归：前端 vitest + 后端 cargo test
+npm run test:all   # 全量回归：前端 vitest（含回归网 L1、L2）+ 后端 cargo test
+npm run regress    # 只跑回归网：src/regress/ 下的不变量扫描与页面夹具，约 10 秒
 ```
 
-回归网分三层，各守一段：
+分层、不变量清单与改动类型对应的必过层见仓库根目录 [spec.md](../spec.md) 第 1 节。当前落地：
 
-- **L1 格式化 golden**（`src/format.test.ts`）：`src/format.ts` 纯函数（时长/摘要行/项目名/通知截断）的金字表用例
-- **L2 渲染 golden**（`src/markdown.test.ts`，jsdom）：`renderMarkdown`（marked + DOMPurify）的关键结构渲染 + XSS 攻击样本剥除——innerHTML 白名单防线
-- **L3 watcher 场景**（`src-tauri/src/watcher.rs` 测试模块）：多 session 聚合与 staleness 间隙续读的事件序列 golden
+- **L0 金测**（vitest + cargo）：纯函数模块的金样（`format`、`sprite`、`drag`、`placement`、`pet-anim`、`taskcard-state`、`pet-layout`）；markdown 渲染结构与 XSS 样本剥除（`markdown.test.ts`，jsdom）；`pet.json` 数据契约；watcher 多会话场景（Rust）。
+- **L1 不变量扫描**（`src/regress/*.sweep.test.ts`）：对「助手可达的每一个位置 × 每一档缩放 × 三种显示器配置」跑放置与拖拽钳制，断言 spec 的 W1、W2、W3、W5。扫的是产品路径的组合（`clampDrag` 的横向 + `splitVerticalTarget` 的纵向），不是单个函数。
+- **L2 真引擎页面夹具**（`src/regress/taskcard.regress.test.ts`）：系统 WebKit 加载真实页面，桩替换 Tauri 桥，读元素矩形与 DOM 结构，断言 C1–C9 与页面级 W3。每个场景留一张截图到 `regress-artifacts/`，可以直接打开看。
+- **检查器**（`src/regress/invariants.ts`）：纯函数，只做判定；每个都有正例与至少一枚反例。
 
-纪律：修掉的 bug 必须在对应层留回归钉（golden 用例），不是只改代码。
+L2 的运行条件：需要 Swift 工具链（Xcode Command Line Tools）。窗口完全在屏幕外，不需要任何系统权限，运行期间屏幕上不出现窗口；不要求开着 dev server，也不要求先构建。
+
+结果三态：通过、失败、`BLOCKED`。`BLOCKED` 表示前提不成立（找不到 swift、执行器停摆、页面被 WebKit 判为不可见），表现为带 `BLOCKED` 前缀的测试失败，不是通过。
+
+`it.fails` 只用于 spec.md 里登记的已知 bug：bug 在则套件为绿，有人修了却没更新测试时会变红。
+
+纪律：修掉的 bug 必须在能表达它的最低层留回归钉，先红后绿。新增检查器时必须同时给反例——只测正例的检查器可能恒返回空。
 
 ## 人工验收清单
 
