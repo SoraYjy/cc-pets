@@ -13,7 +13,7 @@ npm run regress    # 只跑回归网：src/regress/ 下的不变量扫描与页�
 
 - **L0 金测**（vitest + cargo）：纯函数模块的金样（`format`、`sprite`、`drag`、`placement`、`pet-anim`、`taskcard-state`、`pet-layout`）；markdown 渲染结构与 XSS 样本剥除（`markdown.test.ts`，jsdom）；`pet.json` 数据契约；watcher 多会话场景（Rust）。
 - **L1 不变量扫描**（`src/regress/*.sweep.test.ts`）：对「助手可达的每一个位置 × 每一档缩放 × 三种显示器配置」跑放置与拖拽钳制，断言 spec 的 W1、W2、W3、W5。扫的是产品路径的组合（`clampDrag` 的横向 + `splitVerticalTarget` 的纵向），不是单个函数。
-- **L2 真引擎页面夹具**（`src/regress/taskcard.regress.test.ts`）：系统 WebKit 加载真实页面，桩替换 Tauri 桥，读元素矩形与 DOM 结构，断言 C1–C9 与页面级 W3。每个场景留一张截图到 `regress-artifacts/`，可以直接打开看。
+- **L2 真引擎页面夹具**（`src/regress/taskcard.regress.test.ts`、`runner.smoke.test.ts`）：系统 WebKit 加载真实页面，桩替换 Tauri 桥，读元素矩形、DOM 结构与渲染出的文字，断言 C1–C9 与页面级 W3。收起、展开、圆钮偏移三个场景各留一张截图到 `regress-artifacts/`，可以直接打开看。
 - **检查器**（`src/regress/invariants.ts`）：纯函数，只做判定；每个都有正例与至少一枚反例。
 
 L2 的运行条件：需要 Swift 工具链（Xcode Command Line Tools）。窗口完全在屏幕外，不需要任何系统权限，运行期间屏幕上不出现窗口；不要求开着 dev server，也不要求先构建。
@@ -82,6 +82,9 @@ L2 的运行条件：需要 Swift 工具链（Xcode Command Line Tools）。窗�
 - 会话面板个别极端情况（系统权限误判、pid 回绕）可能短暂出现幻影条目，下轮刷新自愈
 - 导入新皮肤后需重启应用，皮肤芯片才出现在设置窗口；皮肤须与默认皮肤同网格规格（见 [ART.md](ART.md)）
 - 拖拽为自绘实现，快速甩动的跟手性与系统原生略有差异；顶部贴线以形象头部为基准（从 alpha 蒙版跨全部动画帧实测取最高点），个别姿态会有 1–2px 级差异
+- 多显示器：助手拖不出当前显示器——左右与底部的边缘停止按所在显示器的工作区计算，上下或左右排列的另一块屏都拖不进去。单显示器不受影响。代码推导，未在多显示器实机确认
+- 助手拖到最顶（头顶贴菜单栏下缘）时，任务卡与圆钮落在菜单栏区域后面，看不见（缩放 1.5 除外，此时卡片翻到侧面）。按放置函数计算，未在真机上目视确认
+- 回归网目前的边界、各不变量的落地状态见 [spec.md](../spec.md) 第 1 节
 
 ## 换形象
 
