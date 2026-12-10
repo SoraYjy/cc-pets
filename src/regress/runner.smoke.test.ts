@@ -81,7 +81,19 @@ it("drives the real taskcard page in an off-screen WebKit", async () => {
   expect(shot.px[1]).toBe(Math.round(viewport.actual[1] * info.scaleFactor));
 }, 60_000);
 
-// 停摆必须表现为「阻塞」而不是把整轮吊死（spec.md §1.6 规则 1）。实机在高
+// 评审实证：前一个导航还在途时又发一个 load，两个请求的应答会对不上号——旧导航
+// 的失败曾被回给新请求的 id。进一步实测：被取代的导航可能连回调都没有（第一个
+// 请求一直挂着）。所以驱动把 load 串行化（正常使用下不会重叠），执行器在起新
+// 导航前替在途的旧请求明确结案（兜底）。本枚钉前者。
+it("two loads issued back to back are each answered for their own navigation", async () => {
+  const url = `${vite.url}taskcard.html`;
+  const opts = { width: 300, height: 140, label: "taskcard" };
+  const [first, second] = await Promise.all([runner.load(url, opts), runner.load(url, opts)]);
+  expect(first.width).toBe(300);
+  expect(second.width).toBe(300);
+}, 60_000);
+
+// 停摆必须表现为「阻塞」而不是把整轮吊死（spec.md §1.6 规则 1、12）。实机在高
 // 负载下见过一次：vitest 30 秒判超时后，测试里的请求仍挂了四分多钟。这里用
 // 「把页面 JS 线程卡住 30 秒的求值」模拟停摆——不依赖机器当时忙不忙。
 // 必须是本文件最后一枚：它会让执行器熔断。
@@ -98,3 +110,18 @@ it("a stalled page reports BLOCKED and later requests fail fast", async () => {
   await expect(runner.eval("return 1")).rejects.toThrow(/^BLOCKED: 执行器停摆/);
   expect(Date.now() - again, "熔断后的请求应立即失败").toBeLessThan(1_000);
 }, 60_000);
+
+// 评审实证的异常路径：执行器被信号杀死（内存吃紧时的 jetsam、解释器崩溃）后，
+// 之后的请求不该各自空等到超时、也不该报成「停摆」——原因明明是「已退出」；
+// close() 也不能挂起（信号致死时 exitCode 是 null）。
+it("a runner that died reports BLOCKED with the exit reason and close() still resolves", async () => {
+  const fresh = await startPageRunner();
+  await fresh.load(`${vite.url}taskcard.html`, { width: 300, height: 140, label: "taskcard" });
+  fresh.kill();
+  const started = Date.now();
+  await expect(fresh.eval("return 1")).rejects.toThrow(/^BLOCKED: 执行器已退出/);
+  expect(Date.now() - started, "已退出后不应空等超时").toBeLessThan(1_500);
+  const closing = Date.now();
+  await fresh.close();
+  expect(Date.now() - closing, "close 不应挂起").toBeLessThan(2_000);
+}, 30_000);

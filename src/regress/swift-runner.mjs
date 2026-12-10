@@ -43,7 +43,9 @@ export function startPageRunner() {
     let buf = "";
     let stderr = "";
     let settled = false;
-    let stalled = null; // 首次停摆的 BLOCKED 错误；置位后熔断
+    let stalled = null; // 首次停摆或退出的 BLOCKED 错误；置位后熔断
+    let exited = false; // 子进程已退出（含被信号杀死——那时 exitCode 仍是 null）
+    let loadChain = Promise.resolve(); // load 串行化：新导航会取消在途的旧导航
 
     const eventTrail = () =>
       events.length ? `\n最近事件：${events.slice(-EVENT_RING).map((e) => JSON.stringify(e)).join(" | ")}` : "";
@@ -68,14 +70,19 @@ export function startPageRunner() {
       settled = true;
       failAll(blocked);
     });
-    child.on("exit", (code) => {
+    child.on("exit", (code, signal) => {
+      exited = true;
+      const how = signal ? `signal ${signal}` : `code ${code}`;
       const blocked = new Error(
-        `BLOCKED: 执行器已退出（code ${code}）${stderr ? `\nstderr：${stderr.trim().slice(-1500)}` : ""}${eventTrail()}`,
+        `BLOCKED: 执行器已退出（${how}）${stderr ? `\nstderr：${stderr.trim().slice(-1500)}` : ""}${eventTrail()}`,
       );
       if (!settled) reject(blocked);
       settled = true;
+      // 置位熔断：之后的请求立即以「已退出」失败，而不是各自空等到超时、
+      // 再被报成「停摆」——原因必须是真的那个（评审实证）。
+      if (!stalled) stalled = blocked;
       failAll(blocked);
-      for (const l of listeners) l({ ev: "exit", code });
+      for (const l of listeners) l({ ev: "exit", code, signal });
     });
     child.stdout.on("data", (d) => {
       buf += d.toString();
@@ -140,14 +147,23 @@ export function startPageRunner() {
 
     const api = {
       load(url, opts = {}) {
-        return send({
+        // 串行：新导航会取消在途的旧导航。前一个 load 没落定就发下一个，
+        // 两个请求的应答会对不上号（评审实证）。
+        const request = loadChain.then(() =>
+          send({
           cmd: "load",
           url,
           stub: opts.stub ?? "",
-          label: opts.label ?? "page",
-          w: opts.width ?? 300,
-          h: opts.height ?? 140,
-        });
+            label: opts.label ?? "page",
+            w: opts.width ?? 300,
+            h: opts.height ?? 140,
+          }),
+        );
+        loadChain = request.then(
+          () => undefined,
+          () => undefined,
+        );
+        return request;
       },
       eval(body) {
         return send({ cmd: "eval", js: body });
@@ -157,13 +173,18 @@ export function startPageRunner() {
         mkdirSync(dirname(path), { recursive: true });
         return send({ cmd: "snapshot", path });
       },
+      // 仅供测试：模拟执行器被系统杀死（内存吃紧时的 jetsam、解释器崩溃）
+      kill() {
+        child.kill("SIGKILL");
+      },
       onEvent(listener) {
         listeners.add(listener);
         return () => listeners.delete(listener);
       },
       close() {
         return new Promise((res) => {
-          if (child.exitCode !== null) {
+          // 信号致死时 exitCode 仍是 null，只能靠自己的 exited 标记
+          if (exited || child.exitCode !== null) {
             res();
             return;
           }

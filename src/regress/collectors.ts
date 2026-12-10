@@ -9,6 +9,8 @@ import type { CardBox, Rect } from "./invariants";
 export interface TaskcardState {
   viewport: Rect;
   cards: CardBox[];
+  /** 与 cards 同序：卡片上实际渲染出来的文字（项目名、活动行；无活动行为 null） */
+  cardTexts: Array<{ project: string; activity: string | null }>;
   toggle: Rect;
   toggleClasses: string;
   /** 圆钮的行内 left（窗内偏移，pet 侧经 task-card-anchor 下发） */
@@ -38,9 +40,19 @@ function collectTaskcard(): TaskcardState {
     throw new Error("taskcard page structure missing (stack/toggle/count/wrap)");
   }
   const cardEls = [...stack.querySelectorAll<HTMLElement>(".task-card")];
+  const activityOf = (el: HTMLElement): string | null => {
+    const line = el.querySelector<HTMLElement>(".card-activity");
+    // 页面用 display:none 隐藏无内容的活动行——读 computed style，不读行内值
+    if (!line || getComputedStyle(line).display === "none") return null;
+    return line.textContent;
+  };
   return {
     viewport: { l: 0, t: 0, r: window.innerWidth, b: window.innerHeight },
     cards: cardEls.map((el) => ({ ...rect(el), z: Number(el.style.zIndex) })),
+    cardTexts: cardEls.map((el) => ({
+      project: el.querySelector(".card-project")?.textContent ?? "",
+      activity: activityOf(el),
+    })),
     toggle: rect(toggle),
     toggleClasses: toggle.className,
     toggleStyleLeft: toggle.style.left,

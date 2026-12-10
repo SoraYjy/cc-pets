@@ -35,6 +35,8 @@ export interface PageRunner {
   eval<T = unknown>(body: string): Promise<T>;
   /** 把当前页面写成 PNG。写入成功才 resolve */
   snapshot(path: string): Promise<SnapshotInfo>;
+  /** 仅供测试：模拟执行器被系统杀死（SIGKILL） */
+  kill(): void;
   /** 订阅执行器事件；返回取消函数 */
   onEvent(listener: (event: RunnerEvent) => void): () => void;
   close(): Promise<void>;
