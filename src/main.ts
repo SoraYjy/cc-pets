@@ -34,8 +34,11 @@ import {
   type AnimationDef,
 } from "./sprite";
 import {
+  CARD_INITIAL_HEIGHT,
+  CARD_WIDTH,
   decideTaskCard,
   DONE_HOLD_MS,
+  taskCardWindowOptions,
   type ActiveCompletion,
 } from "./taskcard-state";
 import { computePlacement } from "./placement";
@@ -86,8 +89,6 @@ const SESSIONS_HEIGHT = 380;
 // hide 动画），× 只回执 `task-card-dismissed` 不自行隐藏——状态单向。
 // 窗 lazy 创建：首个可见决策前不存在（启动不凭空建空窗）。
 const TASK_CARD_LABEL = "taskcard";
-const CARD_WIDTH = 300;
-const CARD_INITIAL_HEIGHT = 120;
 /** 任务卡圆钮与助手的贴头距离：负值 = 圆钮底缘压进发丝低 alpha 区
  * 22px——那一带像素近不可见（cellHeadGapPx 实测 45×zoom 才到可见头），
  * 置顶宠物窗只会给圆钮下缘一点淡影，观感「圆钮贴在猫头上」。
@@ -1135,25 +1136,7 @@ async function ensureTaskCardWindow(): Promise<WebviewWindow | null> {
   if (taskCardCreateInFlight) return null; // 上一发未落：本轮跳过，下个 tick 再试
   taskCardCreateInFlight = true;
   const { x, y } = await positionNearPet(CARD_WIDTH, CARD_INITIAL_HEIGHT, true, TASK_CARD_GAP_PX);
-  const card = new WebviewWindow(TASK_CARD_LABEL, {
-    url: "taskcard.html",
-    x,
-    y,
-    width: CARD_WIDTH,
-    height: CARD_INITIAL_HEIGHT,
-    decorations: false,
-    transparent: true,
-    alwaysOnTop: true,
-    skipTaskbar: true,
-    resizable: false,
-    visibleOnAllWorkspaces: true,
-    acceptFirstMouse: true,
-    visible: false,
-    // 终审 I1（探针实证）：默认 show 会 makeKey——卡片弹出处会抢掉多会话
-    // 面板焦点（light-dismiss 收面板）、打断进行中的拖拽。卡片永不 key：
-    // focusable:false（macOS → nonactivating panel，点击 × 照常收）
-    focusable: false,
-  });
+  const card = new WebviewWindow(TASK_CARD_LABEL, taskCardWindowOptions(x, y));
   taskCardWin = card;
   void card.once("tauri://destroyed", () => {
     taskCardWin = null;
@@ -1226,6 +1209,7 @@ async function openChatWindow(): Promise<void> {
     height: CHAT_HEIGHT,
     decorations: false,
     transparent: true,
+    // 刻意保留原生 shadow（不设 shadow: false）：实心圆角窗且 theme-c 浅米色无边框，关投影在白底上丢边界
     alwaysOnTop: true,
     skipTaskbar: true,
     resizable: false,
@@ -1454,6 +1438,7 @@ async function toggleSessionsWindow(): Promise<void> {
     height: SESSIONS_HEIGHT,
     decorations: false,
     transparent: true,
+    // 同 chat 窗：刻意保留原生 shadow（实心圆角框，无窗内位移/动态 resize 残影问题）
     alwaysOnTop: true,
     skipTaskbar: true,
     resizable: false,

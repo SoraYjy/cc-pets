@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  CARD_INITIAL_HEIGHT,
+  CARD_WIDTH,
   decideTaskCard,
+  taskCardWindowOptions,
   type ActiveCompletion,
   type TaskCardSession,
 } from "./taskcard-state";
@@ -172,5 +175,28 @@ describe("decideTaskCard", () => {
     });
     expect(d.visible).toBe(false);
     expect(d.entries).toHaveLength(0);
+  });
+});
+
+// 回归钉（2026-12-14 阴影与贴边残影）：taskcard 是装分散元素的透明无边框窗，
+// 伴随动态 setSize 与窗内圆钮位移。Tauri/tao 默认 shadow=true 会由 macOS
+// WindowServer 缓存窗口级原生投影：展开时卡片背后出现重阴影，收起态贴边移位
+// 时旧圆形阴影留在原地不动。必须显式 shadow: false。
+describe("taskCardWindowOptions", () => {
+  it("disables native window shadow on the transparent taskcard window", () => {
+    const opts = taskCardWindowOptions(100, 200);
+    expect(opts.shadow).toBe(false);
+    expect(opts).toMatchObject({
+      url: "taskcard.html",
+      x: 100,
+      y: 200,
+      width: CARD_WIDTH,
+      height: CARD_INITIAL_HEIGHT,
+      transparent: true,
+      decorations: false,
+      alwaysOnTop: true,
+      visible: false,
+      focusable: false,
+    });
   });
 });

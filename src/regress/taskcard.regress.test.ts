@@ -220,6 +220,32 @@ describe("taskcard page (L2, real WebKit)", () => {
     }, 30_000);
   }
 
+  for (const shiftX of [76, -76]) {
+    it(`collapsed toggle offset ${shiftX}px keeps count centered inside the circle: W3`, async () => {
+      const state = await collapseTo(E(2));
+      expect(state.countText).toBe("2");
+      await anchor(shiftX);
+      await waitFor(
+        runner,
+        `return document.getElementById('task-toggle').style.left === '${shiftX}px'`,
+        { timeoutMs: SETTLE_MS },
+      );
+      const after = await collect();
+      const centerX = (after.toggle.l + after.toggle.r) / 2;
+      expect(centerX).toBeCloseTo(after.viewport.r / 2 + shiftX, 0);
+      expect(togglePlacementViolations(after.toggle, after.viewport, DECK_L, DECK_R)).toEqual([]);
+      const countRect = await runner.eval<{ l: number; r: number; t: number; b: number }>(
+        `var r = document.getElementById('task-count').getBoundingClientRect();
+         return { l: r.left, r: r.right, t: r.top, b: r.bottom };`,
+      );
+      const countCx = (countRect.l + countRect.r) / 2;
+      const countCy = (countRect.t + countRect.b) / 2;
+      const toggleCy = (after.toggle.t + after.toggle.b) / 2;
+      expect(Math.abs(countCx - centerX)).toBeLessThanOrEqual(1);
+      expect(Math.abs(countCy - toggleCy)).toBeLessThanOrEqual(1);
+    }, 30_000);
+  }
+
   it("collapse clears the deck, shows the count: C4 C8", async () => {
     await expandTo(E(2));
     const state = await collapseTo(E(2));

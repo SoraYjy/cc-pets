@@ -23,6 +23,56 @@ import { projectOf } from "./format";
 
 /** 完成翻转的保持时长（epoch ms 差值口径）。 */
 export const DONE_HOLD_MS = 4000;
+export const CARD_WIDTH = 300;
+export const CARD_INITIAL_HEIGHT = 120;
+
+export interface TaskCardWindowOptions {
+  url: string;
+  x?: number;
+  y?: number;
+  width: number;
+  height: number;
+  decorations: boolean;
+  transparent: boolean;
+  shadow: boolean;
+  alwaysOnTop: boolean;
+  skipTaskbar: boolean;
+  resizable: boolean;
+  visibleOnAllWorkspaces: boolean;
+  acceptFirstMouse: boolean;
+  visible: boolean;
+  focusable: boolean;
+}
+
+/** 任务卡窗构造选项（纯函数，与 main.ts ensureTaskCardWindow 共用，供回归钉直测）。 */
+export function taskCardWindowOptions(
+  x?: number,
+  y?: number,
+): TaskCardWindowOptions {
+  return {
+    url: "taskcard.html",
+    x,
+    y,
+    width: CARD_WIDTH,
+    height: CARD_INITIAL_HEIGHT,
+    decorations: false,
+    transparent: true,
+    // 透明窗装分散元素 + 动态 setSize + 窗内圆钮偏移：Tauri/tao 默认
+    // shadow=true 会让 macOS WindowServer 缓存原生投影，导致展开后重阴影、
+    // 收起态贴边移位时旧圆形阴影留在原地不动。
+    shadow: false,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: false,
+    visibleOnAllWorkspaces: true,
+    acceptFirstMouse: true,
+    visible: false,
+    // 终审 I1（探针实证）：默认 show 会 makeKey——卡片弹出处会抢掉多会话
+    // 面板焦点（light-dismiss 收面板）、打断进行中的拖拽。卡片永不 key：
+    // focusable:false（macOS → nonactivating panel，点击 × 照常收）
+    focusable: false,
+  };
+}
 
 /** 会话行的结构化最小类型——main.ts 的 SessionRow 结构兼容，直接传即可。 */
 export interface TaskCardSession {
