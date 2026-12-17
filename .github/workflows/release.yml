@@ -1,0 +1,95 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  OUT: ${{ runner.temp }}/out
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 45
+    outputs:
+      version: ${{ steps.premise.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: D7 前提，版本号一致，tag 等于 v + 版本
+        id: premise
+        run: |
+          tag=""
+          [ "$GITHUB_REF_TYPE" = "tag" ] && tag="$GITHUB_REF_NAME"
+          version=$(scripts/check-versions.sh . "$tag" | sed -n 's/^version //p')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: rustup set profile minimal
+      - run: rm src-tauri/.cargo/config.toml
+      - run: npm ci
+      - run: scripts/build-release.sh "$OUT"
+      - name: D5 启动冒烟
+        run: |
+          mnt=$(mktemp -d)
+          hdiutil attach "$OUT"/*.dmg -nobrowse -readonly -mountpoint "$mnt" -quiet
+          status=0
+          scripts/smoke-launch.sh "$mnt/cc-pets.app" || status=$?
+          hdiutil detach "$mnt" -quiet
+          exit $status
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cc-pets-${{ steps.premise.outputs.version }}
+          path: ${{ env.OUT }}
+          retention-days: 14
+  release:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: macos-15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: cc-pets-${{ needs.build.outputs.version }}
+          path: out
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: 发布
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          dmg="out/cc-pets_${version}_aarch64.dmg"
+          test -f "$dmg" && test -f out/SHA256SUMS
+          git tag -l --format='%(contents)' "$TAG" > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            prev=$(git describe --tags --abbrev=0 "$TAG"^ 2>/dev/null || true)
+            git log --oneline ${prev:+$prev..}"$TAG" > notes.md
+          fi
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --verify-tag --title "cc-pets $version" --notes-file notes.md
+          fi
+          gh release upload "$TAG" "$dmg" out/SHA256SUMS --clobber
+      - name: 更新 brew 配方
+        run: |
+          sha=$(awk 'NR==1{print $1}' out/SHA256SUMS)
+          scripts/update-cask.sh "${GITHUB_REF_NAME#v}" "$sha"
+          if [ -n "$(git status --porcelain -- Casks/cc-pets.rb)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add Casks/cc-pets.rb
+            git commit -m "brew: cc-pets ${GITHUB_REF_NAME#v}"
+            git push origin HEAD:main
+          fi
+      - name: 下载地址可达
+        run: curl -fsIL -o /dev/null "https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/cc-pets_${GITHUB_REF_NAME#v}_aarch64.dmg"
