@@ -10,6 +10,7 @@ import {
   removeDir,
   run,
   runScript,
+  shellPath,
   startProcess,
   writeFile,
 } from "./shell-runner.mjs";
@@ -338,4 +339,59 @@ describe("update-cask.sh", () => {
   ])("rejects malformed input %s %s", async (version, sha) => {
     expect((await runScript("update-cask.sh", [version, sha, out()])).code).toBe(2);
   });
+});
+
+describe("install.sh --check", () => {
+  const BARE = "/usr/bin:/bin:/usr/sbin:/sbin";
+  const output = (r: { stdout: string; stderr: string }): string => `${r.stdout}\n${r.stderr}`;
+
+  // 在 PATH 最前面放一个假 curl：地址里带 failOn 的一律失败，其余立即成功。
+  // 不碰真网络，钉在哪种网络环境下结果都一样。
+  async function stubCurl(name: string, failOn: string): Promise<string> {
+    const dir = pathJoin(tmp, `stub-${name}`);
+    await run("/bin/mkdir", ["-p", dir]);
+    writeFile(
+      pathJoin(dir, "curl"),
+      `#!/bin/sh\ncase "$*" in\n  *${failOn}*) exit 28;;\nesac\nexit 0\n`,
+    );
+    await run("/bin/chmod", ["+x", pathJoin(dir, "curl")]);
+    return dir;
+  }
+
+  // 每枚钉都断言脚本走到了最后的汇总行：只看中途的输出行，脚本在后面崩掉也发现不了
+  // （实跑时就漏过一次——取 rustc 版本那一行括号写错，走到 Rust 检查才崩）。
+  it("reports a missing Node and fails", async () => {
+    const r = await runScript("install.sh", ["--check"], { env: { PATH: BARE } });
+    expect(r.code).toBe(1);
+    expect(output(r)).toContain("Node");
+    expect(lastLine(output(r))).toMatch(/^检查未通过/);
+  });
+
+  it("switches rustup to rsproxy when the official distribution is unreachable", async () => {
+    const stub = await stubCurl("official-down", "static.rust-lang.org");
+    const r = await runScript("install.sh", ["--check"], {
+      env: { PATH: `${stub}:${shellPath()}` },
+    });
+    expect(output(r)).toContain("RUSTUP_DIST_SERVER=https://rsproxy.cn");
+    expect(lastLine(output(r))).toMatch(/^检查(通过|未通过)/);
+  }, 60_000);
+
+  it("offers to rename the repo cargo config when rsproxy is unreachable", async () => {
+    const stub = await stubCurl("rsproxy-down", "rsproxy.cn");
+    const r = await runScript("install.sh", ["--check"], {
+      env: { PATH: `${stub}:${shellPath()}` },
+    });
+    expect(output(r)).toContain("src-tauri/.cargo/config.toml");
+    expect(lastLine(output(r))).toMatch(/^检查(通过|未通过)/);
+  }, 60_000);
+
+  it("says so when neither route is reachable", async () => {
+    const stub = await stubCurl("all-down", "http");
+    const r = await runScript("install.sh", ["--check"], {
+      env: { PATH: `${stub}:${shellPath()}` },
+    });
+    expect(r.code).toBe(1);
+    expect(output(r)).toContain("不通");
+    expect(lastLine(output(r))).toMatch(/^检查未通过/);
+  }, 60_000);
 });
