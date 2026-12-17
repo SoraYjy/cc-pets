@@ -23,6 +23,8 @@ interface BundleOpts {
   exeName?: string;
   /** executable 为 script 时的脚本正文，默认一启动就退出 */
   scriptBody?: string;
+  /** false 时不打 dmg，返回空串（冒烟的钉只需要 .app；打一次 dmg 要四五秒） */
+  dmg?: boolean;
 }
 
 // 自造假包：签名状态与真实产物同级（链接器签名的 Mach-O），版本 9.9.9。
@@ -55,6 +57,7 @@ async function makeBundle(dir: string, opts: BundleOpts): Promise<string> {
     writeFile(exe, opts.scriptBody ?? "#!/bin/sh\nexit 1\n");
     await run("/bin/chmod", ["+x", exe]);
   }
+  if (opts.dmg === false) return "";
   const dmg = pathJoin(dir, "cc-pets_9.9.9_aarch64.dmg");
   await run("/usr/bin/hdiutil", [
     "create",
@@ -178,6 +181,7 @@ describe("smoke-launch.sh", () => {
     await makeBundle(dir, {
       executable: "script",
       exeName: "smoke-ok",
+      dmg: false,
       scriptBody: [
         "#!/bin/sh",
         'mkdir -p "$HOME/Library/Logs/cc-pets"',
@@ -198,7 +202,7 @@ describe("smoke-launch.sh", () => {
 
   it("D5: a process that dies right away fails", async () => {
     const dir = pathJoin(tmp, "smoke-dies");
-    await makeBundle(dir, { executable: "script", exeName: "smoke-dies" });
+    await makeBundle(dir, { executable: "script", exeName: "smoke-dies", dmg: false });
     const r = await runScript("smoke-launch.sh", [pathJoin(dir, "stage", "cc-pets.app")], {
       env: { HOME: dir },
     });
@@ -225,7 +229,7 @@ describe("smoke-launch.sh", () => {
     const proc = startProcess(decoy, []);
     await run("/bin/sleep", ["0.5"]);
     try {
-      await makeBundle(dir, { executable: "script", exeName: "smoke-running" });
+      await makeBundle(dir, { executable: "script", exeName: "smoke-running", dmg: false });
       const r = await runScript("smoke-launch.sh", [pathJoin(dir, "stage", "cc-pets.app")], {
         env: { HOME: dir },
       });
@@ -235,4 +239,63 @@ describe("smoke-launch.sh", () => {
       await proc.stop();
     }
   }, 60_000);
+});
+
+describe("check-versions.sh", () => {
+  const OK: Record<string, string> = {
+    "package.json": '{\n  "name": "cc-pets",\n  "version": "2.2.0"\n}\n',
+    "src-tauri/tauri.conf.json": '{\n  "productName": "cc-pets",\n  "version": "2.2.0"\n}\n',
+    "src-tauri/Cargo.toml":
+      '[package]\nname = "cc-pets"\nversion = "2.2.0"\n\n[dependencies]\ntauri = { version = "2", features = [] }\n',
+    "src-tauri/Cargo.lock":
+      '[[package]]\nname = "cc-pets"\nversion = "2.2.0"\n\n[[package]]\nname = "serde"\nversion = "1.0.219"\n',
+  };
+
+  const parent = (p: string): string => p.slice(0, Math.max(0, p.lastIndexOf("/")));
+
+  async function fixture(name: string, files: Record<string, string>): Promise<string> {
+    const dir = pathJoin(tmp, `ver-${name}`);
+    for (const [rel, contents] of Object.entries(files)) {
+      await run("/bin/mkdir", ["-p", parent(pathJoin(dir, rel))]);
+      writeFile(pathJoin(dir, rel), contents);
+    }
+    return dir;
+  }
+
+  const withVersion = (file: string, version: string): Record<string, string> => ({
+    ...OK,
+    [file]: OK[file].replace("2.2.0", version),
+  });
+
+  it("D7: four matching versions pass", async () => {
+    const r = await runScript("check-versions.sh", [await fixture("ok", OK)]);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("version 2.2.0");
+  });
+
+  it("D7: a matching tag passes, a disagreeing tag fails", async () => {
+    const dir = await fixture("tag", OK);
+    expect((await runScript("check-versions.sh", [dir, "v2.2.0"])).code).toBe(0);
+    const r = await runScript("check-versions.sh", [dir, "v2.1.0"]);
+    expect(r.code).toBe(1);
+    expect(lastLine(r.stdout)).toMatch(/^FAILED D7/);
+  });
+
+  it.each([
+    ["package.json"],
+    ["src-tauri/tauri.conf.json"],
+    ["src-tauri/Cargo.toml"],
+    ["src-tauri/Cargo.lock"],
+  ])("D7: %s lagging behind fails and is named", async (file) => {
+    const dir = await fixture("lag", withVersion(file, "2.1.0"));
+    const r = await runScript("check-versions.sh", [dir]);
+    expect(r.code).toBe(1);
+    expect(lastLine(r.stdout)).toMatch(/^FAILED D7/);
+    expect(r.stdout).toContain(file);
+  });
+
+  it("the real repository is consistent", async () => {
+    const r = await runScript("check-versions.sh", []);
+    expect(r.code).toBe(0);
+  });
 });
