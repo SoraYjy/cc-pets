@@ -6,6 +6,7 @@ import {
   isDarwin,
   mktmp,
   pathJoin,
+  readFile,
   removeDir,
   run,
   runScript,
@@ -297,5 +298,44 @@ describe("check-versions.sh", () => {
   it("the real repository is consistent", async () => {
     const r = await runScript("check-versions.sh", []);
     expect(r.code).toBe(0);
+  });
+});
+
+describe("update-cask.sh", () => {
+  const SHA = "ab12".repeat(16);
+  const out = (): string => pathJoin(tmp, "cask", "cc-pets.rb");
+
+  it("writes the cask for the given version and checksum", async () => {
+    const r = await runScript("update-cask.sh", ["2.2.0", SHA, out()]);
+    expect(r.code).toBe(0);
+    const text = readFile(out());
+    expect(text).toContain('version "2.2.0"');
+    expect(text).toContain(`sha256 "${SHA}"`);
+    expect(text).toContain(
+      'url "https://github.com/SoraYjy/cc-pets/releases/download/v#{version}/cc-pets_#{version}_aarch64.dmg"',
+    );
+    expect(text).toContain("depends_on arch: :arm64");
+    expect(text).toContain('app "cc-pets.app"');
+  });
+
+  it("replaying the same inputs leaves the file unchanged", async () => {
+    await runScript("update-cask.sh", ["2.2.0", SHA, out()]);
+    const before = readFile(out());
+    await runScript("update-cask.sh", ["2.2.0", SHA, out()]);
+    expect(readFile(out())).toBe(before);
+  });
+
+  it("follows its inputs instead of being hard-coded", async () => {
+    const r = await runScript("update-cask.sh", ["2.3.0", "0".repeat(64), out()]);
+    expect(r.code).toBe(0);
+    expect(readFile(out())).toContain('version "2.3.0"');
+  });
+
+  it.each([
+    ["2.2", SHA],
+    ["2.2.0", "abc"],
+    ["../evil", SHA],
+  ])("rejects malformed input %s %s", async (version, sha) => {
+    expect((await runScript("update-cask.sh", [version, sha, out()])).code).toBe(2);
   });
 });

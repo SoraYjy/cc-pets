@@ -60,7 +60,8 @@ check() {
     fail "$1 里读不到版本号"
   fi
   if [ "$2" != "$v_pkg" ]; then
-    fail "$1 是 $2，与 package.json 的 $v_pkg 不一致"
+    # 变量后面紧跟全角标点要加花括号：bash 3.2 会把多字节字符吞进变量名
+    fail "${1} 是 ${2}，与 package.json 的 $v_pkg 不一致"
   fi
 }
 check "src-tauri/tauri.conf.json" "$v_conf"
