@@ -1,13 +1,92 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { RegressBlockedError } from "./fixture";
-import { isDarwin, runScript } from "./shell-runner.mjs";
+import {
+  flipByte,
+  isDarwin,
+  mktmp,
+  pathJoin,
+  removeDir,
+  run,
+  runScript,
+  writeFile,
+} from "./shell-runner.mjs";
 
 // 分发脚本的回归钉（spec.md §2 分发约束）。脚本判定的是产物与发版流程，
 // 夹不到的失败模式见 plan 的 Review Focus。
 
-beforeAll(() => {
+interface BundleOpts {
+  /** macho：链接器签名的 Mach-O；macho-unsigned：编完再把签名剥掉；script：shell 脚本 */
+  executable: "macho" | "macho-unsigned" | "script";
+  /** Contents/MacOS 下的文件名，默认 cc-pets */
+  exeName?: string;
+  /** executable 为 script 时的脚本正文，默认一启动就退出 */
+  scriptBody?: string;
+}
+
+// 自造假包：签名状态与真实产物同级（链接器签名的 Mach-O），版本 9.9.9。
+// 返回 dmg 路径；.app 留在 <dir>/stage/cc-pets.app。
+async function makeBundle(dir: string, opts: BundleOpts): Promise<string> {
+  const exeName = opts.exeName ?? "cc-pets";
+  const app = pathJoin(dir, "stage", "cc-pets.app");
+  await run("/bin/mkdir", ["-p", pathJoin(app, "Contents", "MacOS")]);
+  writeFile(
+    pathJoin(app, "Contents", "Info.plist"),
+    [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<plist version="1.0"><dict>',
+      "<key>CFBundleIdentifier</key><string>com.sora.cc-pets</string>",
+      "<key>CFBundleShortVersionString</key><string>9.9.9</string>",
+      "<key>LSMinimumSystemVersion</key><string>13.0</string>",
+      `<key>CFBundleExecutable</key><string>${exeName}</string>`,
+      "</dict></plist>",
+      "",
+    ].join("\n"),
+  );
+  const exe = pathJoin(app, "Contents", "MacOS", exeName);
+  if (opts.executable === "macho" || opts.executable === "macho-unsigned") {
+    writeFile(pathJoin(dir, "main.c"), "int main(void){return 0;}\n");
+    await run("/usr/bin/cc", ["-o", exe, pathJoin(dir, "main.c")]);
+    if (opts.executable === "macho-unsigned") {
+      await run("/usr/bin/codesign", ["--remove-signature", exe]);
+    }
+  } else {
+    writeFile(exe, opts.scriptBody ?? "#!/bin/sh\nexit 1\n");
+    await run("/bin/chmod", ["+x", exe]);
+  }
+  const dmg = pathJoin(dir, "cc-pets_9.9.9_aarch64.dmg");
+  await run("/usr/bin/hdiutil", [
+    "create",
+    "-volname",
+    "cc-pets",
+    "-srcfolder",
+    pathJoin(dir, "stage"),
+    "-ov",
+    "-format",
+    "UDZO",
+    "-quiet",
+    dmg,
+  ]);
+  return dmg;
+}
+
+const lastLine = (s: string): string => s.trimEnd().split("\n").pop() ?? "";
+
+let tmp = "";
+let goodDmg = "";
+
+beforeAll(async () => {
   if (!isDarwin()) throw new RegressBlockedError("分发脚本的钉需要 macOS（hdiutil、codesign）");
+  // 没装命令行工具的机器上，cc 会弹系统安装框。先确认，弹框不是我们要的。
+  if ((await run("/usr/bin/xcode-select", ["-p"])).code !== 0) {
+    throw new RegressBlockedError("自造假包需要 Xcode 命令行工具");
+  }
+  tmp = mktmp("cc-pets-dist-");
+  goodDmg = await makeBundle(pathJoin(tmp, "good"), { executable: "macho" });
+}, 120_000);
+
+afterAll(() => {
+  if (tmp) removeDir(tmp);
 });
 
 describe("check-node-version.sh", () => {
@@ -28,4 +107,66 @@ describe("check-node-version.sh", () => {
   it("no argument is a usage error", async () => {
     expect((await runScript("check-node-version.sh", [])).code).toBe(2);
   });
+});
+
+describe("verify-bundle.sh", () => {
+  it("passes a bundle on par with the real artifact: D1 D2 D3", async () => {
+    const r = await runScript("verify-bundle.sh", [goodDmg, "9.9.9"]);
+    expect(r.code).toBe(0);
+    for (const id of ["D1", "D2", "D3"]) expect(r.stdout, id).toContain(`${id} ok`);
+  }, 60_000);
+
+  it("D1: a missing image fails", async () => {
+    const r = await runScript("verify-bundle.sh", [pathJoin(tmp, "nope.dmg"), "9.9.9"]);
+    expect(r.code).toBe(1);
+    expect(lastLine(r.stdout)).toMatch(/^FAILED D1/);
+  }, 60_000);
+
+  it("D1: one flipped byte inside the image fails", async () => {
+    const dir = pathJoin(tmp, "corrupt");
+    await run("/bin/mkdir", ["-p", dir]);
+    const bad = pathJoin(dir, "cc-pets_9.9.9_aarch64.dmg");
+    await run("/bin/cp", [goodDmg, bad]);
+    flipByte(bad, 4096);
+    const r = await runScript("verify-bundle.sh", [bad, "9.9.9"]);
+    expect(r.code).toBe(1);
+    expect(lastLine(r.stdout)).toMatch(/^FAILED D1/);
+  }, 60_000);
+
+  it("D2: an executable without any signature fails", async () => {
+    const dmg = await makeBundle(pathJoin(tmp, "script"), { executable: "script" });
+    const r = await runScript("verify-bundle.sh", [dmg, "9.9.9"]);
+    expect(r.code).toBe(1);
+    expect(lastLine(r.stdout)).toMatch(/^FAILED D2/);
+  }, 60_000);
+
+  // 上一枚在「不是 Mach-O」那里就倒了，走不到签名检查。这一枚是真正的
+  // Mach-O、只是签名被剥掉——只有签名检查能拦住它。
+  it("D2: a Mach-O whose signature was stripped fails", async () => {
+    const dmg = await makeBundle(pathJoin(tmp, "unsigned"), { executable: "macho-unsigned" });
+    const r = await runScript("verify-bundle.sh", [dmg, "9.9.9"]);
+    expect(r.code).toBe(1);
+    expect(lastLine(r.stdout)).toMatch(/^FAILED D2/);
+  }, 60_000);
+
+  it("D3: a version mismatch fails and names both versions", async () => {
+    const r = await runScript("verify-bundle.sh", [goodDmg, "1.0.0"]);
+    expect(r.code).toBe(1);
+    expect(lastLine(r.stdout)).toMatch(/^FAILED D3/);
+    expect(r.stdout).toContain("1.0.0");
+    expect(r.stdout).toContain("9.9.9");
+  }, 60_000);
+
+  it("D4: the checksum file must match the image", async () => {
+    const sums = pathJoin(tmp, "SHA256SUMS");
+    const sha = (await run("/usr/bin/shasum", ["-a", "256", goodDmg])).stdout.split(/\s+/)[0];
+    writeFile(sums, `${sha}  cc-pets_9.9.9_aarch64.dmg\n`);
+    const ok = await runScript("verify-bundle.sh", [goodDmg, "9.9.9", "--sums", sums]);
+    expect(ok.code).toBe(0);
+    expect(ok.stdout).toContain("D4 ok");
+    writeFile(sums, `${"0".repeat(64)}  cc-pets_9.9.9_aarch64.dmg\n`);
+    const bad = await runScript("verify-bundle.sh", [goodDmg, "9.9.9", "--sums", sums]);
+    expect(bad.code).toBe(1);
+    expect(lastLine(bad.stdout)).toMatch(/^FAILED D4/);
+  }, 60_000);
 });
