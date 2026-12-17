@@ -9,6 +9,7 @@ import {
   removeDir,
   run,
   runScript,
+  startProcess,
   writeFile,
 } from "./shell-runner.mjs";
 
@@ -168,5 +169,70 @@ describe("verify-bundle.sh", () => {
     const bad = await runScript("verify-bundle.sh", [goodDmg, "9.9.9", "--sums", sums]);
     expect(bad.code).toBe(1);
     expect(lastLine(bad.stdout)).toMatch(/^FAILED D4/);
+  }, 60_000);
+});
+
+describe("smoke-launch.sh", () => {
+  it("D5: a process that logs app started and stays alive passes, then is cleaned up", async () => {
+    const dir = pathJoin(tmp, "smoke-ok");
+    await makeBundle(dir, {
+      executable: "script",
+      exeName: "smoke-ok",
+      scriptBody: [
+        "#!/bin/sh",
+        'mkdir -p "$HOME/Library/Logs/cc-pets"',
+        "echo \"[$(date '+%Y-%m-%d %H:%M:%S').000] app started\" > \"$HOME/Library/Logs/cc-pets/debug.log\"",
+        "exec /bin/sleep 30",
+        "",
+      ].join("\n"),
+    });
+    const r = await runScript("smoke-launch.sh", [pathJoin(dir, "stage", "cc-pets.app")], {
+      env: { HOME: dir, SMOKE_ALIVE_SECONDS: "2" },
+    });
+    expect(r.code).toBe(0);
+    expect(lastLine(r.stdout)).toMatch(/^D5 ok/);
+    const pid = /(?:^|\n)pid (\d+)\n/.exec(r.stdout)?.[1];
+    if (pid === undefined) throw new Error("输出里没有 pid 行");
+    expect((await run("/bin/kill", ["-0", pid])).code).not.toBe(0);
+  }, 60_000);
+
+  it("D5: a process that dies right away fails", async () => {
+    const dir = pathJoin(tmp, "smoke-dies");
+    await makeBundle(dir, { executable: "script", exeName: "smoke-dies" });
+    const r = await runScript("smoke-launch.sh", [pathJoin(dir, "stage", "cc-pets.app")], {
+      env: { HOME: dir },
+    });
+    expect(r.code).toBe(1);
+    expect(lastLine(r.stdout)).toMatch(/^FAILED D5/);
+  }, 60_000);
+
+  it("a missing bundle is BLOCKED", async () => {
+    const r = await runScript("smoke-launch.sh", [pathJoin(tmp, "nope.app")], {
+      env: { HOME: tmp },
+    });
+    expect(r.code).toBe(2);
+    expect(lastLine(r.stdout)).toMatch(/^BLOCKED/);
+  });
+
+  it("an instance that is already running is BLOCKED", async () => {
+    const dir = pathJoin(tmp, "smoke-running");
+    await run("/bin/mkdir", ["-p", dir]);
+    // 进程名取自可执行文件名，最多 16 个字符，所以名字取得短。
+    // 系统自带的 sleep 复制出来会被当场杀掉（平台二进制的签名校验），得自己编一个。
+    const decoy = pathJoin(dir, "smoke-running");
+    writeFile(pathJoin(dir, "sleep.c"), "#include <unistd.h>\nint main(void){sleep(30);return 0;}\n");
+    await run("/usr/bin/cc", ["-o", decoy, pathJoin(dir, "sleep.c")]);
+    const proc = startProcess(decoy, []);
+    await run("/bin/sleep", ["0.5"]);
+    try {
+      await makeBundle(dir, { executable: "script", exeName: "smoke-running" });
+      const r = await runScript("smoke-launch.sh", [pathJoin(dir, "stage", "cc-pets.app")], {
+        env: { HOME: dir },
+      });
+      expect(r.code).toBe(2);
+      expect(lastLine(r.stdout)).toMatch(/^BLOCKED/);
+    } finally {
+      await proc.stop();
+    }
   }, 60_000);
 });
