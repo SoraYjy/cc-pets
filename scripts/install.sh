@@ -125,7 +125,7 @@ if [ "$official_ok" = 0 ] && [ "$rsproxy_ok" = 1 ]; then
 elif [ "$rsproxy_ok" = 0 ] && [ "$crates_ok" = 1 ]; then
   # 仓库里带着的 cargo 配置指向 rsproxy；它不通就走官方源：改名即可，--yes 时自动改
   rename_cargo_config=1
-  say "网络：rsproxy 不通。把 ${cargo_config#$repo/} 改名就能走官方源${assume_yes:+，本次会自动改名成 config.toml.off}"
+  say "网络：rsproxy 不通。把 ${cargo_config#"$repo"/} 改名就能走官方源${assume_yes:+，本次会自动改名成 config.toml.off}"
 elif [ "$official_ok" = 0 ] && [ "$rsproxy_ok" = 0 ]; then
   lack "网络：Rust 官方分发与 rsproxy 都不通，取不到 Rust 工具链和依赖。检查网络或代理后重跑" "网络"
 else
@@ -207,10 +207,10 @@ fi
 # ---- 镜像配置改名 ----
 if [ "$rename_cargo_config" = 1 ] && [ -f "$cargo_config" ]; then
   if [ "$assume_yes" != 1 ]; then
-    confirm "把 ${cargo_config#$repo/} 改名为 config.toml.off，改走官方源？"
+    confirm "把 ${cargo_config#"$repo"/} 改名为 config.toml.off，改走官方源？"
   fi
   mv "$cargo_config" "$cargo_config.off"
-  ok "已改名 ${cargo_config#$repo/} → config.toml.off（想恢复就改回来）"
+  ok "已改名 ${cargo_config#"$repo"/} → config.toml.off（想恢复就改回来）"
 fi
 
 # ---- 依赖 ----

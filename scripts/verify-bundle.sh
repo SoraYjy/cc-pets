@@ -71,9 +71,11 @@ hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mount_point" -quiet >/de
 trap unmount EXIT
 
 # ---- D2：包内容 ----
-apps=("$mount_point"/*.app)
-if [ "${#apps[@]}" -ne 1 ] || [ ! -d "$mount_point/cc-pets.app" ]; then
-  fail D2 "挂载后应恰好有一个 cc-pets.app，实际：$(ls "$mount_point" | tr '\n' ' ')"
+app_count="$(find "$mount_point" -mindepth 1 -maxdepth 1 -name '*.app' | wc -l | tr -d ' ')"
+if [ "$app_count" != "1" ] || [ ! -d "$mount_point/cc-pets.app" ]; then
+  # 报错里只列用户看得见的东西，不列 .fseventsd 之类的隐藏项
+  visible="$(find "$mount_point" -mindepth 1 -maxdepth 1 -not -name '.*' -exec basename {} \; | sort | tr '\n' ' ')"
+  fail D2 "挂载后应恰好有一个 cc-pets.app，实际：${visible}"
 fi
 app="$mount_point/cc-pets.app"
 exe="$app/Contents/MacOS/cc-pets"
@@ -82,8 +84,13 @@ case "$dmg" in
   *) arch="arm64" ;;
 esac
 [ -f "$exe" ] || fail D2 "找不到主执行文件：Contents/MacOS/cc-pets"
-file "$exe" | grep -q "Mach-O 64-bit executable $arch" ||
-  fail D2 "主执行文件不是 ${arch} Mach-O：$(file -b "$exe")"
+# 先取输出再匹配，不接管道：pipefail 下 `file | grep -q` 有竞态——grep 一命中
+# 就退出，file 可能吃到 SIGPIPE，明明匹配上也判成失败
+file_out="$(file -b "$exe")"
+case "$file_out" in
+  *"Mach-O 64-bit executable $arch"*) ;;
+  *) fail D2 "主执行文件不是 ${arch} Mach-O：${file_out}" ;;
+esac
 note=""
 if [ "$arch" = "arm64" ]; then
   codesign_out="$(mktemp)"
