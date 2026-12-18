@@ -36,13 +36,7 @@ jobs:
       - run: npm ci
       - run: scripts/build-release.sh "$RUNNER_TEMP/out"
       - name: D5 启动冒烟
-        run: |
-          mnt=$(mktemp -d)
-          hdiutil attach "$RUNNER_TEMP"/out/*.dmg -nobrowse -readonly -mountpoint "$mnt" -quiet
-          status=0
-          scripts/smoke-launch.sh "$mnt/cc-pets.app" || status=$?
-          hdiutil detach "$mnt" -quiet
-          exit $status
+        run: scripts/smoke-launch.sh "$RUNNER_TEMP"/out/*.dmg
       - uses: actions/upload-artifact@v7
         with:
           name: cc-pets-${{ steps.premise.outputs.version }}

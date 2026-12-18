@@ -62,7 +62,7 @@ async function makeBundle(dir: string, opts: BundleOpts): Promise<string> {
   }
   if (opts.dmg === false) return "";
   const dmg = pathJoin(dir, "cc-pets_9.9.9_aarch64.dmg");
-  await run("/usr/bin/hdiutil", [
+  const created = await run("/usr/bin/hdiutil", [
     "create",
     "-volname",
     "cc-pets",
@@ -74,10 +74,96 @@ async function makeBundle(dir: string, opts: BundleOpts): Promise<string> {
     "-quiet",
     dmg,
   ]);
+  // 夹具本身是前提：镜像没打出来不是产品失败，判阻塞
+  if (created.code !== 0) {
+    throw new RegressBlockedError(
+      `假包镜像没打出来（hdiutil create 退出 ${created.code}）：${created.stderr.trim()}`,
+    );
+  }
   return dmg;
 }
 
 const lastLine = (s: string): string => s.trimEnd().split("\n").pop() ?? "";
+
+// verify-bundle 的钉共用：退出码符合预期，且输出里有 D<id> ok（通过）或末行是
+// FAILED D<id>（失败）。对不上时把脚本输出、hdiutil 此刻的原话和挂载情况一起带进
+// 断言信息——CI 的 runner 上见过原因不明的偶发「镜像校验不通过」，本机复现不出来，
+// 得让失败自己说话。
+async function expectExit(r: ShellResult, code: number, id: string, dmg: string): Promise<void> {
+  const line = lastLine(r.stdout);
+  const asExpected = code === 0 ? r.stdout.includes(`${id} ok`) : line.startsWith(`FAILED ${id}`);
+  if (r.code === code && asExpected) return;
+  const again = await run("/usr/bin/hdiutil", ["verify", dmg]);
+  const info = await run("/usr/bin/hdiutil", ["info"]);
+  throw new Error(
+    [
+      `期望退出 ${code} 且${code === 0 ? `输出含 ${id} ok` : `末行是 FAILED ${id}`}；实际退出 ${r.code}，末行：${line || "<空>"}`,
+      "--- 脚本输出 ---",
+      r.stdout.trim(),
+      r.stderr.trim(),
+      `--- 此刻 hdiutil verify 的结果（退出 ${again.code}）---`,
+      again.stdout.trim(),
+      again.stderr.trim(),
+      "--- 此刻 hdiutil info ---",
+      info.stdout.trim(),
+    ].join("\n"),
+  );
+}
+
+// CI 的 runner 上实测（2026-12-19，三次运行中两次）：hdiutil 偶发报
+// 「Resource temporarily unavailable」（verify、attach）与「Resource busy」（刚挂上就
+// 卸载）。那是磁盘映像服务的瞬时争用，不是镜像坏了。只对这两类报错退避重试，
+// 别的报错必须立刻判失败；卸载失败不能悄悄留下一个挂着的镜像。
+// 假 hdiutil：指定子命令的前 times 次调用失败并打印 message，之后交给真的
+async function stubHdiutil(
+  name: string,
+  cmd: string,
+  times: number,
+  message: string,
+): Promise<{ dir: string; log: string; env: Record<string, string> }> {
+  const dir = pathJoin(tmp, `stub-hdiutil-${name}`);
+  const log = pathJoin(dir, "calls.log");
+  await run("/bin/mkdir", ["-p", dir]);
+  writeFile(
+    pathJoin(dir, "hdiutil"),
+    [
+      "#!/bin/sh",
+      'cmd="$1"; shift',
+      'echo "$cmd" >> "$STUB_LOG"',
+      'seen=$(grep -c "^$FAIL_CMD$" "$STUB_LOG")',
+      'if [ "$cmd" = "$FAIL_CMD" ] && [ "$seen" -le "$FAIL_TIMES" ]; then',
+      '  echo "$FAIL_MSG" >&2',
+      "  exit 1",
+      "fi",
+      'exec /usr/bin/hdiutil "$cmd" "$@"',
+      "",
+    ].join("\n"),
+  );
+  await run("/bin/chmod", ["+x", pathJoin(dir, "hdiutil")]);
+  return {
+    dir,
+    log,
+    env: {
+      STUB_LOG: log,
+      FAIL_CMD: cmd,
+      FAIL_TIMES: String(times),
+      FAIL_MSG: message,
+      // 退避单位调短：钉不等真的秒级退避
+      HDIUTIL_RETRY_BASE: "0.05",
+    },
+  };
+}
+const calls = async (log: string, cmd: string): Promise<number> =>
+  readFile(log).split("\n").filter((l) => l === cmd).length;
+
+// 冒烟用的假应用：写下 app started 那一行，然后一直睡着
+const startedSleeper = [
+  "#!/bin/sh",
+  'mkdir -p "$HOME/Library/Logs/cc-pets"',
+  "echo \"[$(date '+%Y-%m-%d %H:%M:%S').000] app started\" > \"$HOME/Library/Logs/cc-pets/debug.log\"",
+  "exec /bin/sleep 30",
+  "",
+].join("\n");
 
 let tmp = "";
 let goodDmg = "";
@@ -117,39 +203,17 @@ describe("check-node-version.sh", () => {
 });
 
 describe("verify-bundle.sh", () => {
-  // 反例钉共用：退出 1 且末行是 FAILED D<id>。对不上时，把脚本输出、hdiutil 此刻的
-  // 原话和挂载情况一起带进断言信息——CI 的 runner 上见过一次原因不明的偶发
-  // 「镜像校验不通过」，本机复现不出来，得让失败自己说话。
-  async function expectFailure(r: ShellResult, id: string, dmg: string): Promise<void> {
-    if (r.code === 1 && lastLine(r.stdout).startsWith(`FAILED ${id}`)) return;
-    const again = await run("/usr/bin/hdiutil", ["verify", dmg]);
-    const info = await run("/usr/bin/hdiutil", ["info"]);
-    const mounted = info.stdout.split("\n").filter((l) => l.startsWith("image-path"));
-    throw new Error(
-      [
-        `expected exit 1 with FAILED ${id}, got exit ${r.code}`,
-        "--- script output ---",
-        r.stdout.trim(),
-        r.stderr.trim(),
-        `--- hdiutil verify 现在的结果（exit ${again.code}）---`,
-        again.stdout.trim(),
-        again.stderr.trim(),
-        `--- hdiutil info（已挂载镜像 ${mounted.length} 个）---`,
-        mounted.join("\n"),
-      ].join("\n"),
-    );
-  }
-
   it("passes a bundle on par with the real artifact: D1 D2 D3", async () => {
     const r = await runScript("verify-bundle.sh", [goodDmg, "9.9.9"]);
-    expect(r.code).toBe(0);
-    for (const id of ["D1", "D2", "D3"]) expect(r.stdout, id).toContain(`${id} ok`);
+    await expectExit(r, 0, "D3", goodDmg);
+    expect(r.stdout).toContain("D1 ok");
+    expect(r.stdout).toContain("D2 ok");
   }, 60_000);
 
   it("D1: a missing image fails", async () => {
     const dmg = pathJoin(tmp, "nope.dmg");
     const r = await runScript("verify-bundle.sh", [dmg, "9.9.9"]);
-    await expectFailure(r, "D1", dmg);
+    await expectExit(r, 1, "D1", dmg);
   }, 60_000);
 
   it("D1: one flipped byte inside the image fails", async () => {
@@ -159,13 +223,13 @@ describe("verify-bundle.sh", () => {
     await run("/bin/cp", [goodDmg, bad]);
     flipByte(bad, 4096);
     const r = await runScript("verify-bundle.sh", [bad, "9.9.9"]);
-    await expectFailure(r, "D1", bad);
+    await expectExit(r, 1, "D1", bad);
   }, 60_000);
 
   it("D2: an executable without any signature fails", async () => {
     const dmg = await makeBundle(pathJoin(tmp, "script"), { executable: "script" });
     const r = await runScript("verify-bundle.sh", [dmg, "9.9.9"]);
-    await expectFailure(r, "D2", dmg);
+    await expectExit(r, 1, "D2", dmg);
   }, 60_000);
 
   // 上一枚在「不是 Mach-O」那里就倒了，走不到签名检查。这一枚是真正的
@@ -173,13 +237,12 @@ describe("verify-bundle.sh", () => {
   it("D2: a Mach-O whose signature was stripped fails", async () => {
     const dmg = await makeBundle(pathJoin(tmp, "unsigned"), { executable: "macho-unsigned" });
     const r = await runScript("verify-bundle.sh", [dmg, "9.9.9"]);
-    await expectFailure(r, "D2", dmg);
+    await expectExit(r, 1, "D2", dmg);
   }, 60_000);
 
   it("D3: a version mismatch fails and names both versions", async () => {
     const r = await runScript("verify-bundle.sh", [goodDmg, "1.0.0"]);
-    expect(r.code).toBe(1);
-    expect(lastLine(r.stdout)).toMatch(/^FAILED D3/);
+    await expectExit(r, 1, "D3", goodDmg);
     expect(r.stdout).toContain("1.0.0");
     expect(r.stdout).toContain("9.9.9");
   }, 60_000);
@@ -189,12 +252,10 @@ describe("verify-bundle.sh", () => {
     const sha = (await run("/usr/bin/shasum", ["-a", "256", goodDmg])).stdout.split(/\s+/)[0];
     writeFile(sums, `${sha}  cc-pets_9.9.9_aarch64.dmg\n`);
     const ok = await runScript("verify-bundle.sh", [goodDmg, "9.9.9", "--sums", sums]);
-    expect(ok.code).toBe(0);
-    expect(ok.stdout).toContain("D4 ok");
+    await expectExit(ok, 0, "D4", goodDmg);
     writeFile(sums, `${"0".repeat(64)}  cc-pets_9.9.9_aarch64.dmg\n`);
     const bad = await runScript("verify-bundle.sh", [goodDmg, "9.9.9", "--sums", sums]);
-    expect(bad.code).toBe(1);
-    expect(lastLine(bad.stdout)).toMatch(/^FAILED D4/);
+    await expectExit(bad, 1, "D4", goodDmg);
   }, 60_000);
 });
 
@@ -205,13 +266,7 @@ describe("smoke-launch.sh", () => {
       executable: "script",
       exeName: "smoke-ok",
       dmg: false,
-      scriptBody: [
-        "#!/bin/sh",
-        'mkdir -p "$HOME/Library/Logs/cc-pets"',
-        "echo \"[$(date '+%Y-%m-%d %H:%M:%S').000] app started\" > \"$HOME/Library/Logs/cc-pets/debug.log\"",
-        "exec /bin/sleep 30",
-        "",
-      ].join("\n"),
+      scriptBody: startedSleeper,
     });
     const r = await runScript("smoke-launch.sh", [pathJoin(dir, "stage", "cc-pets.app")], {
       env: { HOME: dir, SMOKE_ALIVE_SECONDS: "2" },
@@ -261,6 +316,30 @@ describe("smoke-launch.sh", () => {
     } finally {
       await proc.stop();
     }
+  }, 60_000);
+
+  it("D5: a dmg is mounted, the app inside is smoked, and the image is unmounted", async () => {
+    const dir = pathJoin(tmp, "smoke-dmg-ok");
+    const dmg = await makeBundle(dir, { executable: "script", exeName: "smoke-dmg-ok", scriptBody: startedSleeper });
+    const r = await runScript("smoke-launch.sh", [dmg], { env: { HOME: dir, SMOKE_ALIVE_SECONDS: "2" } });
+    expect(r.code).toBe(0);
+    expect(lastLine(r.stdout)).toMatch(/^D5 ok/);
+    const info = await run("/usr/bin/hdiutil", ["info"]);
+    expect(info.stdout, "脚本退出后镜像仍然挂着").not.toContain(dmg);
+  }, 60_000);
+
+  it("D5: when the app inside a dmg dies, the image is still unmounted; a busy detach is retried", async () => {
+    const dir = pathJoin(tmp, "smoke-dmg-dies");
+    const dmg = await makeBundle(dir, { executable: "script", exeName: "smoke-dmg-dies" });
+    const stub = await stubHdiutil("smoke-detach-busy", "detach", 2, "hdiutil: detach failed - Resource busy");
+    const r = await runScript("smoke-launch.sh", [dmg], {
+      env: { PATH: `${stub.dir}:${shellPath()}`, HOME: dir, ...stub.env },
+    });
+    expect(r.code).toBe(1);
+    expect(lastLine(r.stdout)).toMatch(/^FAILED D5/);
+    expect(await calls(stub.log, "detach")).toBe(3);
+    const info = await run("/usr/bin/hdiutil", ["info"]);
+    expect(info.stdout, "脚本退出后镜像仍然挂着").not.toContain(dmg);
   }, 60_000);
 });
 
@@ -414,5 +493,42 @@ describe("install.sh --check", () => {
     expect(r.code).toBe(1);
     expect(output(r)).toContain("不通");
     expect(lastLine(output(r))).toMatch(/^检查未通过/);
+  }, 60_000);
+});
+
+describe("verify-bundle.sh when hdiutil is briefly busy", () => {
+  it("D1: retries when hdiutil says the resource is temporarily unavailable", async () => {
+    const stub = await stubHdiutil(
+      "verify-busy",
+      "verify",
+      2,
+      "hdiutil: verify failed - Resource temporarily unavailable",
+    );
+    const r = await runScript("verify-bundle.sh", [goodDmg, "9.9.9"], {
+      env: { PATH: `${stub.dir}:${shellPath()}`, ...stub.env },
+    });
+    await expectExit(r, 0, "D3", goodDmg);
+    expect(await calls(stub.log, "verify")).toBe(3);
+  }, 60_000);
+
+  it("D1: never retries any other failure", async () => {
+    const stub = await stubHdiutil("verify-invalid", "verify", 1, "hdiutil: verify: checksum is INVALID");
+    const r = await runScript("verify-bundle.sh", [goodDmg, "9.9.9"], {
+      env: { PATH: `${stub.dir}:${shellPath()}`, ...stub.env },
+    });
+    await expectExit(r, 1, "D1", goodDmg);
+    expect(await calls(stub.log, "verify")).toBe(1);
+  }, 60_000);
+
+  it("waits for a busy volume to detach instead of leaving it mounted", async () => {
+    const stub = await stubHdiutil("detach-busy", "detach", 2, "hdiutil: detach failed - Resource busy");
+    // 版本不符：走到 D3 才失败，此时镜像已经挂上，收尾必须把它卸干净
+    const r = await runScript("verify-bundle.sh", [goodDmg, "1.0.0"], {
+      env: { PATH: `${stub.dir}:${shellPath()}`, ...stub.env },
+    });
+    await expectExit(r, 1, "D3", goodDmg);
+    expect(await calls(stub.log, "detach")).toBe(3);
+    const info = await run("/usr/bin/hdiutil", ["info"]);
+    expect(info.stdout, "脚本退出后镜像仍然挂着").not.toContain(goodDmg);
   }, 60_000);
 });

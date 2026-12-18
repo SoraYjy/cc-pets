@@ -22,7 +22,7 @@ jobs:
         run: rm src-tauri/.cargo/config.toml
       - run: npm ci
       - name: shellcheck
-        run: brew install shellcheck && shellcheck scripts/*.sh
+        run: brew install shellcheck && shellcheck -x -P SCRIPTDIR scripts/*.sh scripts/lib/*.sh
       - run: npm run build
       - run: npm test
       - run: cargo test --manifest-path src-tauri/Cargo.toml

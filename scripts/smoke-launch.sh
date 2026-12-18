@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # 启动冒烟（spec.md §2 分发约束，D5）。
 #
-# 用法：smoke-launch.sh <cc-pets.app>
+# 用法：smoke-launch.sh <cc-pets.app | 产物.dmg>
+# 给 dmg 就挂上它、冒烟里面的 cc-pets.app，退出时卸掉。
 # 退出：0 通过；1 失败；2 前提不成立（标准输出末行 BLOCKED: 原因）。
 # 标准输出里有一行「pid <n>」；末行是「D5 ok …」「FAILED D5: …」或「BLOCKED: …」。
 #
@@ -32,8 +33,35 @@ fail() {
   exit 1
 }
 
+# shellcheck source=lib/hdiutil.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/hdiutil.sh"
+
 [ "$#" -eq 1 ] || usage
 app="$1"
+
+# 退出时收尾（含失败分支）：不留一个跑着的进程，不留一个自己挂上的镜像
+finished=0
+pid=""
+mounted_here=0
+on_exit() {
+  if [ -n "$pid" ] && [ "$finished" != "1" ] && kill -0 "$pid" 2>/dev/null; then
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  fi
+  if [ "$mounted_here" = "1" ]; then
+    unmount_dmg
+  fi
+}
+trap on_exit EXIT
+
+case "$app" in
+  *.dmg)
+    [ -f "$app" ] || blocked "找不到 $app"
+    mount_dmg "$app" || blocked "镜像挂载失败：${hdiutil_err}"
+    mounted_here=1
+    app="$mount_point/cc-pets.app"
+    ;;
+esac
 macos_dir="$app/Contents/MacOS"
 [ -d "$macos_dir" ] || blocked "找不到 $macos_dir"
 [ -n "${HOME:-}" ] || blocked "HOME 没有设置，找不到日志文件"
@@ -65,16 +93,6 @@ start_epoch="$(date +%s)"
 "$exe" >/dev/null 2>&1 &
 pid=$!
 echo "pid $pid"
-
-# 任何原因退出（含失败分支）都不能留下一个跑着的进程
-finished=0
-cleanup() {
-  if [ "$finished" != "1" ] && kill -0 "$pid" 2>/dev/null; then
-    kill "$pid" 2>/dev/null || true
-    wait "$pid" 2>/dev/null || true
-  fi
-}
-trap cleanup EXIT
 
 started_re='^\[([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]+)?\] app started$'
 deadline=$((start_epoch + 20))

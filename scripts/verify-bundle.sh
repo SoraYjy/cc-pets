@@ -54,23 +54,19 @@ while [ "$#" -gt 0 ]; do
 done
 [ -n "$dmg" ] && [ -n "$version" ] || usage
 
+# shellcheck source=lib/hdiutil.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/hdiutil.sh"
+
 # ---- D1：镜像完整 ----
+# 失败时把 hdiutil 的原话带上：吞掉报错就无从查起
 [ -f "$dmg" ] || fail D1 "找不到文件：$dmg"
-# 失败时把 hdiutil 的原话带上：runner 上见过原因不明的偶发失败，吞掉报错就无从查起
-verify_err="$(hdiutil verify "$dmg" 2>&1 >/dev/null)" || fail D1 \
-  "镜像校验不通过（hdiutil verify）：$(printf '%s' "$verify_err" | tr '\n' ' ')｜当时已挂载镜像 $(hdiutil info | grep -c '^image-path' || true) 个"
+hdiutil_retry hdiutil verify "$dmg" ||
+  fail D1 "镜像校验不通过（hdiutil verify）：${hdiutil_err}｜当时已挂载的镜像：$(mounted_images)"
 echo "D1 ok: 镜像完整"
 
 # ---- 挂载：之后任何一步失败都要保证卸载 ----
-mount_point="$(mktemp -d)"
-unmount() {
-  hdiutil detach "$mount_point" -quiet >/dev/null 2>&1 ||
-    hdiutil detach "$mount_point" -quiet -force >/dev/null 2>&1 || true
-  rmdir "$mount_point" >/dev/null 2>&1 || true
-}
-attach_err="$(hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mount_point" 2>&1 >/dev/null)" ||
-  fail D1 "镜像挂载失败：$(printf '%s' "$attach_err" | tr '\n' ' ')"
-trap unmount EXIT
+mount_dmg "$dmg" || fail D1 "镜像挂载失败：${hdiutil_err}"
+trap unmount_dmg EXIT
 
 # ---- D2：包内容 ----
 app_count="$(find "$mount_point" -mindepth 1 -maxdepth 1 -name '*.app' | wc -l | tr -d ' ')"
@@ -103,8 +99,10 @@ if [ "$arch" = "arm64" ]; then
     fail D2 "codesign -dv 读不到签名（Apple Silicon 上没有它，应用起不来）"
   fi
   if ! grep -q "Signature=adhoc" "$codesign_out"; then
+    # 先取到签名类型再删临时文件，否则报错里永远是「无」
+    got_sig="$(grep '^Signature=' "$codesign_out" || echo 'Signature=<无>')"
     rm -f "$codesign_out"
-    fail D2 "签名不是 ad-hoc：$(grep '^Signature=' "$codesign_out" || echo '<无>')"
+    fail D2 "签名不是 ad-hoc（${got_sig}）"
   fi
   rm -f "$codesign_out"
   note="，链接器 ad-hoc 签名"
@@ -127,8 +125,8 @@ min_system="$(read_plist LSMinimumSystemVersion)"
 echo "D3 ok: ${identifier} ${actual}，最低 macOS ${min_system}"
 
 # ---- 卸载 ----
+unmount_dmg
 trap - EXIT
-unmount
 
 # ---- D4：校验和文件（给了 --sums 才查）----
 if [ -n "$sums" ]; then
