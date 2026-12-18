@@ -496,6 +496,20 @@ describe("install.sh --check", () => {
     expect(lastLine(output(r))).toMatch(/^检查未通过/);
   }, 60_000);
 
+  it("a cargo without rustc is reported as missing Rust instead of a silent exit", async () => {
+    // `brew install cargo` 装的就是这种组合：有 cargo、没有 rustc
+    const dir = pathJoin(tmp, "cargo-only");
+    await run("/bin/mkdir", ["-p", dir]);
+    writeFile(pathJoin(dir, "cargo"), "#!/bin/sh\necho 'cargo 1.100.0'\n");
+    await run("/bin/chmod", ["+x", pathJoin(dir, "cargo")]);
+    const net = await stubCurl("net-ok", "nothing-matches-this");
+    const r = await runScript("install.sh", ["--check"], {
+      env: { PATH: `${dir}:${net}:${shellPath()}` },
+    });
+    expect(r.code).toBe(1);
+    expect(output(r)).toContain("Rust");
+    expect(lastLine(output(r))).toMatch(/^检查未通过/);
+  }, 60_000);
 });
 
 describe("verify-bundle.sh when hdiutil is briefly busy", () => {
@@ -536,6 +550,64 @@ describe("verify-bundle.sh when hdiutil is briefly busy", () => {
     expect(info.stdout, "脚本退出后镜像仍然挂着").not.toContain(goodDmg);
   }, 60_000);
 
+});
+
+describe("install-app.sh", () => {
+  // 假应用：Contents/MacOS/cc-pets 一个文件，内容用来认版本
+  async function fakeApp(name: string, binary: string): Promise<string> {
+    const app = pathJoin(tmp, `app-${name}`, "cc-pets.app");
+    await run("/bin/mkdir", ["-p", pathJoin(app, "Contents", "MacOS")]);
+    writeFile(pathJoin(app, "Contents", "MacOS", "cc-pets"), binary);
+    return app;
+  }
+  // 断言失败时把脚本的输出带进断言信息
+  const show = (r: ShellResult): string => `\n--- 标准输出 ---\n${r.stdout}\n--- 标准错误 ---\n${r.stderr}`;
+  const macos = (app: string): string => pathJoin(app, "Contents", "MacOS");
+  const exists = async (path: string): Promise<boolean> =>
+    (await run("/bin/test", ["-e", path])).code === 0;
+  const installedBinary = (target: string): string =>
+    readFile(pathJoin(target, "cc-pets.app", "Contents", "MacOS", "cc-pets"));
+
+  it("replaces an older copy instead of merging into it", async () => {
+    const target = pathJoin(tmp, "target-replace");
+    // 「应用程序」里已经有一份旧版本，带着一个新版本里没有的文件
+    const old = pathJoin(target, "cc-pets.app");
+    await run("/bin/mkdir", ["-p", macos(old)]);
+    writeFile(pathJoin(macos(old), "cc-pets"), "old binary\n");
+    writeFile(pathJoin(old, "stale.txt"), "left over from an older version\n");
+    const r = await runScript("install-app.sh", [await fakeApp("new", "new binary\n"), target]);
+    expect(r.code, show(r)).toBe(0);
+    expect(lastLine(r.stdout)).toBe(`installed ${old}`);
+    expect(installedBinary(target)).toBe("new binary\n");
+    expect(await exists(pathJoin(old, "stale.txt")), "旧版本留下的文件还在").toBe(false);
+  }, 60_000);
+
+  it("a copy that cannot complete leaves the installed copy untouched", async () => {
+    const target = pathJoin(tmp, "target-kept");
+    // 装着的那份有两个文件；新包里一个读得了、一个读不了。直接往里合并拷的话，
+    // 读得了的那个先被盖掉，再在读不了的那个上失败——留下半个新包
+    const files = ["a-first", "z-unreadable"];
+    const old = pathJoin(target, "cc-pets.app");
+    await run("/bin/mkdir", ["-p", macos(old)]);
+    for (const f of files) writeFile(pathJoin(macos(old), f), `old ${f}\n`);
+    const src = pathJoin(tmp, "app-unreadable", "cc-pets.app");
+    await run("/bin/mkdir", ["-p", macos(src)]);
+    for (const f of files) writeFile(pathJoin(macos(src), f), `new ${f}\n`);
+    await run("/bin/chmod", ["000", pathJoin(macos(src), "z-unreadable")]);
+    const r = await runScript("install-app.sh", [src, target]);
+    expect(r.code, show(r)).toBe(1);
+    for (const f of files) {
+      expect(readFile(pathJoin(macos(old), f)), "装着的那份被动过").toBe(`old ${f}\n`);
+    }
+    expect(await exists(pathJoin(target, ".cc-pets.app.new"))).toBe(false);
+    expect(await exists(pathJoin(target, ".cc-pets.app.old"))).toBe(false);
+  }, 60_000);
+
+  it("a missing bundle is BLOCKED", async () => {
+    const r = await runScript("install-app.sh", [pathJoin(tmp, "nope.app"), pathJoin(tmp, "target-none")]);
+    expect(r.code, show(r)).toBe(2);
+    expect(lastLine(r.stdout)).toMatch(/^BLOCKED/);
+  });
 });
 
 describe("publish-release.sh", () => {

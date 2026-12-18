@@ -143,8 +143,12 @@ cargo_dir=""
 rust_version=""
 if [ -n "$cargo_bin" ]; then
   cargo_dir="${cargo_bin%/*}"
-  # 命令替换包住整条管道：rustc 的输出经 sed 只留「主.次」版本号
-  rust_version="$("$cargo_dir/rustc" --version 2>/dev/null | sed -n 's/^rustc \([0-9]*\.[0-9]*\).*/\1/p')"
+  # 有 cargo 没 rustc（`brew install cargo` 装出来的就是这种组合）按缺 Rust 处理：
+  # 不判存在性就取版本，rustc 起不来的 127 会让脚本一个字不提示地退出
+  if [ -x "$cargo_dir/rustc" ]; then
+    # 命令替换包住整条管道：rustc 的输出经 sed 只留「主.次」版本号
+    rust_version="$("$cargo_dir/rustc" --version 2>/dev/null | sed -n 's/^rustc \([0-9]*\.[0-9]*\).*/\1/p')"
+  fi
 fi
 rust_ok=0
 if [ -n "$rust_version" ]; then
@@ -246,7 +250,7 @@ if [ "$do_install" = 1 ]; then
     target="$HOME/Applications"
     mkdir -p "$target"
   fi
-  ditto "$repo/src-tauri/target/release/bundle/macos/cc-pets.app" "$target/cc-pets.app"
+  scripts/install-app.sh "$repo/src-tauri/target/release/bundle/macos/cc-pets.app" "$target"
   open "$target/cc-pets.app"
   ok "已装入 $target/cc-pets.app 并打开"
 fi
