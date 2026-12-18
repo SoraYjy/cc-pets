@@ -6,7 +6,7 @@
 
 ```bash
 npm run test:all   # 全量回归：前端 vitest（含回归网 L1、L2 与分发脚本的钉）+ 后端 cargo test
-npm run regress    # 只跑回归网：src/regress/ 下的不变量扫描、页面夹具与分发脚本的钉，约 1 分钟（分发脚本的钉要现打测试用镜像，占一半以上）
+npm run regress    # 只跑回归网：src/regress/ 下的不变量扫描、页面夹具与分发脚本的钉，约 1 分 15 秒（分发脚本的钉要现打测试用镜像，占一半以上）
 ```
 
 分层、不变量清单与改动类型对应的必过层见仓库根目录 [spec.md](../spec.md) 第 1 节。当前落地：
@@ -15,7 +15,7 @@ npm run regress    # 只跑回归网：src/regress/ 下的不变量扫描、页�
 - **L1 不变量扫描**（`src/regress/*.sweep.test.ts`）：对「助手可达的每一个位置 × 每一档缩放 × 三种显示器配置」跑放置与拖拽钳制，断言 spec 的 W1、W2、W3、W5。扫的是产品路径的组合（`clampDrag` 的横向 + `splitVerticalTarget` 的纵向），不是单个函数。
 - **L2 真引擎页面夹具**（`src/regress/taskcard.regress.test.ts`、`runner.smoke.test.ts`）：系统 WebKit 加载真实页面，桩替换 Tauri 桥，读元素矩形、DOM 结构与渲染出的文字，断言 C1–C9 与页面级 W3。收起、展开、圆钮偏移三个场景各留一张截图到 `regress-artifacts/`，可以直接打开看。
 - **检查器**（`src/regress/invariants.ts`）：纯函数，只做判定；每个都有正例与至少一枚反例。
-- **分发脚本的钉**（`src/regress/distribution.regress.test.ts`）：给打包、自检、发版的脚本逐个钉正例与反例，对应 [spec.md](../spec.md) §2 的 D1–D7；经 `src/regress/shell-runner.mjs` 驱动，自造假包需要 Xcode 命令行工具（`cc`）。
+- **分发脚本的钉**（`src/regress/distribution.regress.test.ts`）：给打包、自检、发版、安装的脚本逐个钉正例与反例，对应 [spec.md](../spec.md) §2 的 D1–D8；另有一组守着两条工作流的外壳（pipefail、产物目录的位置、发布逻辑不内联）。经 `src/regress/shell-runner.mjs` 驱动，自造假包需要 Xcode 命令行工具（`cc`）。
 
 L2 的运行条件：需要 Swift 工具链（Xcode Command Line Tools）。窗口完全在屏幕外，不需要任何系统权限，运行期间屏幕上不出现窗口；不要求开着 dev server，也不要求先构建。
 
@@ -38,7 +38,9 @@ L2 的运行条件：需要 Swift 工具链（Xcode Command Line Tools）。窗�
 | `scripts/smoke-launch.sh <cc-pets.app \| 产物.dmg>` | 启动冒烟 D5，只在干净机器上有意义（CI 用）；前提不成立时末行 `BLOCKED:` |
 | `scripts/check-versions.sh [<仓库根>] [<tag>]` | 版本一致性 D7；首行输出 `version <版本>` |
 | `scripts/update-cask.sh <版本> <sha256> [<输出文件>]` | 生成 Homebrew 配方 `Casks/cc-pets.rb` |
+| `scripts/publish-release.sh <tag> <产物目录>` | 发布作业的全部动作（D8）：产物齐备才动手，先建草稿、资产传完才公开，再把配方提交回 main。重跑安全 |
 | `scripts/install.sh [--yes] [--no-install] [--check]` | 一键构建：检查并引导装齐依赖，再出包，可选装入「应用程序」；`--check` 只报告，不改任何文件 |
+| `scripts/install-app.sh <cc-pets.app> <目标目录>` | 把打好的包装进目标目录，替换而不是合并；`install.sh` 的最后一步 |
 
 退出码统一：0 通过；1 失败或检查未过；2 用法错误或前提不成立。前提不成立不是通过。
 
@@ -55,7 +57,7 @@ L2 的运行条件：需要 Swift 工具链（Xcode Command Line Tools）。窗�
 | 工作流 | 什么时候跑 | 做什么 |
 |---|---|---|
 | `CI` | 推 main、提 PR | `npm ci` → shellcheck → `npm run build` → `npm test`（含分发脚本的钉）→ `cargo test` |
-| `Release` | 推 `v*` tag；手动触发 | `build` 作业：D7 前提 → 构建 → 自检 D1–D4 → 启动冒烟 D5 → 上传产物。`release` 作业只在 tag 触发时接着跑：建 Release、传 dmg 与 `SHA256SUMS`、把配方提交回 main |
+| `Release` | 推 `v*` tag；手动触发 | `build` 作业：D7 前提 → 构建 → 自检 D1–D4 → 启动冒烟 D5 → 上传产物。`release` 作业只在 tag 触发时接着跑：取产物、检出 main、跑 `scripts/publish-release.sh`（建草稿 → 传 dmg 与 `SHA256SUMS` → 公开 → 配方提交回 main） |
 
 CI 里会删掉 `src-tauri/.cargo/config.toml`：那是仓库自带的国内镜像配置，runner 在境外，走官方源。
 
@@ -73,6 +75,13 @@ gh run rerun <运行号>                            # 重跑
 
 改 `.github/workflows/` 下的文件后，推送前跑 actionlint。工作流文件写错时整条工作流起不来，只留下一条没有作业的失败记录，CI 自己查不到自己。工作流级的 `env` 里不能用 `runner` 上下文，要用 runner 的临时目录就在步骤里写 `$RUNNER_TEMP`。
 
+另外两条坑来自 GitHub 自己的文档与源码，工作流外壳的钉守着它们：
+
+- `run:` 默认的外壳是 `bash -e`，不带 pipefail，管道里前一段的失败会被后一段盖住。两条工作流都显式写了 `defaults.run.shell: bash`。
+- `actions/checkout` 进到一个没有 `.git` 的目录时，会先删光里面的东西。`release` 作业把产物下载到 `$RUNNER_TEMP/out`，不在工作区里。
+
+发布逻辑都在 `scripts/publish-release.sh` 里，回归钉用假的 `gh` 和本地的 git 远端跑过它的每一步；作业外壳（令牌权限、两个 action 的衔接）要等第一个 tag 才真正跑一遍。
+
 runner 上的已知现象：`hdiutil` 偶发 `Resource temporarily unavailable`（校验、挂载）与 `Resource busy`（刚挂上就卸载），是那台机器上磁盘映像服务的瞬时争用。自检与冒烟脚本只对这两类报错做有界重试（`scripts/lib/hdiutil.sh`），别的报错立刻判失败；重试到底仍失败时作业会红，日志里带着 hdiutil 的原话，重跑一次即可。
 
 ### 发版流程
@@ -84,7 +93,9 @@ runner 上的已知现象：`hdiutil` 偶发 `Resource temporarily unavailable`�
 5. 在同一个提交上打 annotated tag（说明就是 Release 说明），推 tag：自动发布并更新配方。
 6. `git pull`：配方那个提交来自 CI 机器人。
 
-tag 必须等于 `v` + 版本号，否则 D7 让 `build` 作业直接红。`release` 作业中途失败时 Release 可能已经建好，修好重跑即可，已上传的资产会被覆盖。
+tag 必须等于 `v` + 版本号，否则 D7 让 `build` 作业直接红。
+
+`release` 作业中途失败时重跑即可，不会留下半成品：Release 先建草稿，资产传完才公开；Release 已存在就不重建，资产覆盖上传；配方内容没变就不提交。tag 打错了（与版本号对不上）不要改 tag 去凑，改版本号重新提交、重新打 tag。
 
 ## 人工验收清单
 
@@ -153,7 +164,7 @@ tag 必须等于 `v` + 版本号，否则 D7 让 `build` 作业直接红。`rele
 - 分发产物的 dmg 没有自定义图标排版，打开是默认排布的两个图标（应用与「应用程序」）
 - runner 上 `hdiutil` 的瞬时故障只是被重试兜住，没有消除：重试到底仍失败时 `CI` 会红，重跑一次
 - 分发产物的 bundle 没有签名，可执行文件带链接器的 ad-hoc 签名，首次打开需要「仍要打开」。若设备管理策略按「有没有 bundle 签名」拦截，要改成 ad-hoc bundle 签名并重新验收
-- `Release` 的 `release` 作业（建 Release、传资产、配方提交回 main）只在推 tag 时运行，首个 tag 之前无法演练
+- `Release` 的 `release` 作业只在推 tag 时运行，首个 tag 之前没法在 runner 上演练；它调用的发布脚本每一步都有回归钉（`spec.md` D8），钉不到的是作业外壳
 
 ## 换形象
 

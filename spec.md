@@ -172,18 +172,20 @@ R3 的依据：贴边那一轮，牌堆平移的 3 枚金测全绿，界面却�
 | D4 | `SHA256SUMS` 恰好一行，校验和与现算一致，文件名与镜像一致。 | 同上（`--sums`） | 校验和写错 |
 | D5 | 直接运行主执行文件：进程存活 10 秒，日志在启动后新出现 `app started`。 | `scripts/smoke-launch.sh`（接受 `.app` 或 dmg），只在 CI 跑 | 一启动就退出；已有实例在运行（判阻塞） |
 | D6 | brew 配方由发布作业按 Release 资产生成，同样的输入得到逐字节相同的文件。 | `scripts/update-cask.sh` | 重放后文件变了；输入格式非法 |
-| D7 | 四处产品版本号一致（`package.json`、`tauri.conf.json`、`Cargo.toml`、`Cargo.lock`）；发布时 tag 等于 `v` + 版本。 | `scripts/check-versions.sh` | 任一处落后；tag 与版本不符 |
+| D7 | 四处产品版本号一致（`package.json`、`tauri.conf.json`、`Cargo.toml`、`Cargo.lock`）；发布时 tag 等于 `v` + 版本。 | `scripts/check-versions.sh`；工作流里的 tag 前置检查取它的退出码 | 任一处落后；tag 与版本不符 |
+| D8 | 发布前 tag 对应的 dmg 与 `SHA256SUMS` 齐备、两者一致，才调用 `gh`；Release 先建草稿，资产传完才公开；配方按这份产物的 sha256 生成，由 CI 机器人提交回 main。中途失败后重跑是安全的。 | `scripts/publish-release.sh`（CI 的 `release` 作业） | 缺 dmg 或缺校验和文件时 `gh` 一次都不被调用；tag 与产物版本不符；上传失败时 Release 没有公开；重跑不重复建 Release、不重复提交配方 |
 
-签名级别保持现状：bundle 不签名，可执行文件带 Apple Silicon 链接器的 ad-hoc 签名。D2 保证的是「与同事已在用的包同级」，不是「bundle 已签名」。要改成真正的 ad-hoc bundle 签名，会连带启用加固运行时，属于产品行为变化，须重新验收。
+签名级别保持现状：bundle 不签名，可执行文件带 Apple Silicon 链接器的 ad-hoc 签名。D2 保证的是「与此前手工分发的包同级」，不是「bundle 已签名」。要改成真正的 ad-hoc bundle 签名，会连带启用加固运行时，属于产品行为变化，须重新验收。
 
 退出码约定，全部分发脚本一致：0 通过；1 失败或检查未过；2 用法错误或前提不成立。前提不成立不是通过。
 
 | 层 | 判什么 | 状态 |
 |---|---|---|
-| 脚本钉（`src/regress/distribution.regress.test.ts`，在 `npm test` 与 `npm run regress` 里） | D1–D7 的判定逻辑、脚本的网络分支、hdiutil 瞬时故障的处理 | 已有，47 项 |
+| 脚本钉（`src/regress/distribution.regress.test.ts`，在 `npm test` 与 `npm run regress` 里） | D1–D8 的判定逻辑、脚本的网络分支、hdiutil 瞬时故障的处理、替换式安装 | 已有，61 项 |
+| 工作流外壳的钉（同文件的 `workflows` 组） | 两条工作流的 `run:` 带 pipefail；`release` 作业的产物目录在工作区之外；发布逻辑不内联在工作流里 | 已有，4 项 |
 | CI `check` 作业 | 构建、全量测试、cargo 测试、shellcheck | 已有；2026-12-19 在 runner 上通过 |
 | CI `Release` 的 `build` 作业 | CI 出的真实产物过 D1–D5 | 已有；2026-12-19 手动触发实跑通过（产物下载后再过一遍本机自检，D1–D4 一致）。手动触发可单独演练，不打 tag |
-| CI `Release` 的 `release` 作业 | 建 Release、传资产、更新配方 | 待首个 tag 实跑 |
+| CI `Release` 的 `release` 作业 | 取产物、检出 main、调 `scripts/publish-release.sh` | 脚本逻辑已有钉（假的 gh、本地的 git 远端）；作业本身在 runner 上的实跑待首个 tag |
 | 人工 | 干净机器上的三种安装（dmg、Homebrew、脚本） | `docs/DEV.md` 清单 28–30 |
 
 规则：
@@ -193,10 +195,13 @@ R3 的依据：贴边那一轮，牌堆平移的 3 枚金测全绿，界面却�
 3. CI 与本机跑同一份打包脚本（`scripts/build-release.sh`），不维护两套出包逻辑。
 4. 一键构建脚本不改任何用户级文件：shell 启动文件、`~/.gitconfig`、用户级 cargo 与 npm 配置。
 5. 改 `.github/workflows/` 下的文件后，推送前跑 actionlint。工作流文件写错时整条工作流起不来，CI 自己查不到自己。
-6. `hdiutil` 只对两类瞬时报错重试（`Resource temporarily unavailable`、`Resource busy`，有界退避），其它报错立刻判失败。卸载失败必须报出来，不得留下一个挂着的镜像。
+6. `hdiutil` 只对两类瞬时报错重试（`Resource temporarily unavailable`、`Resource busy`，有界退避，最多 6 次），其它报错立刻判失败。卸载失败必须报出来，不得留下一个挂着的镜像。
+7. 发布逻辑写在 `scripts/publish-release.sh` 里，钉得住；工作流只负责触发、取产物、调脚本，不内联多行 shell。
+8. 工作流的 `run:` 显式用 `shell: bash`（GitHub 默认的外壳不带 pipefail，管道里前一段的失败会被后一段盖住）。CI 的产物放在工作区之外（`$RUNNER_TEMP`）：`actions/checkout` 进到一个没有 `.git` 的目录时，会先删光里面的东西。
+9. 安装是替换，不是合并：先拷到旁边、核对无误再换上，任何一步失败，原来装的那份原封不动。
 
 尚未验证的事项：
 
-- `release` 作业（建 Release、传资产、配方提交回主仓库）没有演练过，要等第一个 tag。
+- `release` 作业在 runner 上的实跑没有演练过，要等第一个 tag。它调用的 `scripts/publish-release.sh` 每一步都有钉（D8），钉不到的是作业外壳：令牌权限、`actions/checkout` 与 `download-artifact` 的衔接。
 - 干净机器（没有命令行工具、没有 Rust）上跑 `scripts/install.sh` 没有实测。
 - Homebrew 实装没有实测，要等 Release 资产存在。

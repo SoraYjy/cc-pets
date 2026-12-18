@@ -20,10 +20,11 @@ cc-pets：Tauri 2 写的 macOS 桌面助手。一个形象常驻桌面，反映�
 | 工作流 | 触发 | 做什么 |
 |---|---|---|
 | `CI` | 推 main、提 PR | `npm ci` → shellcheck → `npm run build` → `npm test` → `cargo test` |
-| `Release` | 推 `v*` tag；手动触发 | `build` 作业：版本一致性 D7 → `scripts/build-release.sh` → 启动冒烟 D5 → 上传产物。`release` 作业只在 tag 触发时接着跑：建 Release、传 dmg 与 `SHA256SUMS`、把 brew 配方提交回 main |
+| `Release` | 推 `v*` tag；手动触发 | `build` 作业：版本一致性 D7 → `scripts/build-release.sh` → 启动冒烟 D5 → 上传产物。`release` 作业只在 tag 触发时接着跑：取产物、检出 main、跑 `scripts/publish-release.sh` |
 
 - CI 里会删掉 `src-tauri/.cargo/config.toml`：那是国内镜像配置，runner 在境外，走官方源。本机别删
 - 产物是 `cc-pets_<版本>_aarch64.dmg` 与 `SHA256SUMS`；artifact 名 `cc-pets-<版本>`，保留 14 天
+- 发布逻辑全在 `scripts/publish-release.sh` 里并有钉；工作流只触发、取产物、调脚本。改发布行为改脚本并改钉，不往工作流里加 shell
 
 查结果（本机装了 `gh` 并已登录；没装就看仓库的 Actions 页）：
 
@@ -44,6 +45,9 @@ gh workflow run release.yml --ref main             # 只演练出包，不发布
 - 刚杀掉子进程就写它的 stdin → `EPIPE` 没人接 → 测试全过、整轮仍红。写入端也要监听错误
 - 系统 bash 是 3.2（本机与 runner 都是）：变量后面紧跟中文或全角标点要写 `${var}`；`set -u` 下空数组会报错
 - shellcheck：`file | grep -q` 在 pipefail 下有竞态；被 source 的库要 `-x -P SCRIPTDIR` 才跟得进去
+- `run:` 默认的外壳是 `bash -e`，不带 pipefail → `check-versions.sh | sed` 里前者的失败被盖住，D7 的 tag 前提形同虚设。两条工作流都写了 `defaults.run.shell: bash`
+- `actions/checkout` 进到一个没有 `.git` 的目录时，会先删光里面的东西 → 先下载产物再 checkout，产物就没了。产物放 `$RUNNER_TEMP`
+- `A && B` 里 A 失败不触发 `-e` → `test -f x && test -f y` 当闸门是漏的。拆成两行
 - 用到的 action 大版本：`actions/checkout@v7`、`setup-node@v7`、`upload-artifact@v7`、`download-artifact@v8`
 
 ## 发版
@@ -66,13 +70,15 @@ tag 必须等于 `v` + 版本号，否则 D7 让 `build` 作业直接红。细�
 | `scripts/smoke-launch.sh <cc-pets.app \| 产物.dmg>` | 启动冒烟 D5，只在干净机器上有意义 |
 | `scripts/check-versions.sh [<仓库根>] [<tag>]` | 版本一致性 D7，首行输出 `version <版本>` |
 | `scripts/update-cask.sh <版本> <sha256> [<输出文件>]` | 生成 brew 配方 D6 |
+| `scripts/publish-release.sh <tag> <产物目录>` | 发布 D8：产物齐备才动手，草稿 → 传资产 → 公开 → 配方提交回 main，重跑安全 |
+| `scripts/install-app.sh <cc-pets.app> <目标目录>` | 替换式安装：先拷到旁边，核对无误才换上 |
 | `scripts/install.sh [--yes] [--no-install] [--check]` | 一键构建，不改任何用户级文件 |
 | `scripts/check-node-version.sh <版本>` | Node 版本判定，`install.sh` 用它 |
 | `scripts/lib/hdiutil.sh` | hdiutil 的瞬时故障处理，被自检与冒烟两个脚本 source |
 
 退出码统一：0 通过；1 失败或检查未过；2 用法错误或前提不成立。前提不成立不是通过。
 
-自检的钉在 `src/regress/distribution.regress.test.ts`，单跑：`npx vitest run src/regress/distribution.regress.test.ts`。约束的 ID 与各自的反例见 `spec.md` §2。改脚本的判定逻辑要同步改钉，先红后绿。
+自检的钉在 `src/regress/distribution.regress.test.ts`，单跑：`npx vitest run src/regress/distribution.regress.test.ts`。约束的 ID 与各自的反例见 `spec.md` §2。改脚本的判定逻辑要同步改钉，先红后绿；工作流外壳也有几枚钉（`workflows` 组）。
 
 ## 本仓库的规矩
 
