@@ -2,7 +2,7 @@
 
 Claude Code 桌面小助手：一个卡通形象常驻桌面（默认是一只小猫，可换肤），实时反映本机 Claude Code 会话状态——干活时切 working 动画，跑完弹系统通知带结果摘要；点一下它，直接和自己 spawn 的 Claude Code 会话流式对话。
 
-当前支持 **macOS 13+ · Apple Silicon**（开发与实测平台；Intel 暂不提供成品包，可自行编译）。
+当前支持 **macOS 13+ · Apple Silicon**（开发与实测平台）。dmg 与 Homebrew 产物只有 Apple Silicon；Intel 暂不提供成品包，可自行编译（一键构建脚本未在 Intel 上实测）。
 
 ## 功能
 
@@ -14,9 +14,26 @@ Claude Code 桌面小助手：一个卡通形象常驻桌面（默认是一只�
 - **外观自定义**：菜单栏 cc-pets → 设置…（⌘,）——三套气泡主题（贴纸 / 漫画 / 极简）、透明度、多套皮肤、形象大小（0.5–1.5 实时缩放），即时生效、持久化
 - **气泡历史**：应用生命周期内持久——关窗重开不丢，重启应用后清空
 
-## Quick Start
+## 下载安装
 
-前置：node ≥ 20、Rust（含 cargo）。**使用前提**：本机已安装并运行过 Claude Code（存在其数据目录）；封装变体用户需已登录对应托管入口。
+三种装法，任选其一：前两种直接装成品，第三种在本机从源码构建。
+
+- **下载 dmg**：到 [Releases](https://github.com/SoraYjy/cc-pets/releases/latest) 下载 `cc-pets_<版本>_aarch64.dmg`，打开后把 cc-pets 拖进「应用程序」。首次打开若提示无法验证（个人开发者，未做公证）：**系统设置 → 隐私与安全性 → 仍要打开**，信任一次后不再提示
+- **Homebrew**：
+
+  ```bash
+  brew tap SoraYjy/cc-pets https://github.com/SoraYjy/cc-pets
+  brew install --cask cc-pets
+  ```
+
+  升级用 `brew update && brew upgrade --cask cc-pets`
+- **源码一键构建**（开发者、想改代码）：克隆仓库后运行 `./scripts/install.sh`，缺什么它会告诉你，细节见 [docs/DEV.md](docs/DEV.md)
+
+**使用前提**：本机已安装并运行过 Claude Code（存在其数据目录）；封装变体用户需已登录对应托管入口。
+
+## 开发运行
+
+想改代码或参与开发：需要 Xcode 命令行工具、Node 24（见 `.nvmrc`）、Rust ≥ 1.85（含 cargo）。或者直接跑 `./scripts/install.sh`，它会引导装齐。
 
 ```bash
 npm install
@@ -24,7 +41,9 @@ npm run tauri dev     # 开发运行
 npm run tauri build   # 打包 → src-tauri/target/release/bundle/macos/cc-pets.app
 ```
 
-**安装成品**：双击 `cc-pets.app` 即可。首次打开若提示「无法验证开发者」（个人开发者，未做公证）：**系统设置 → 隐私与安全性 → 仍要打开**，信任一次后不再提示。
+要发布用的包，跑 `scripts/build-release.sh <输出目录>`：出 dmg 与校验和，并过一遍产物自检（`docs/DEV.md`「构建与发布」）。
+
+**装自己打的包**：把 `cc-pets.app` 拖进「应用程序」。首次打开的信任步骤同上。
 
 基本操作：
 

@@ -5,8 +5,8 @@
 ## 测试与回归
 
 ```bash
-npm run test:all   # 全量回归：前端 vitest（含回归网 L1、L2）+ 后端 cargo test
-npm run regress    # 只跑回归网：src/regress/ 下的不变量扫描与页面夹具，约 10 秒
+npm run test:all   # 全量回归：前端 vitest（含回归网 L1、L2 与分发脚本的钉）+ 后端 cargo test
+npm run regress    # 只跑回归网：src/regress/ 下的不变量扫描、页面夹具与分发脚本的钉，约 1 分钟（分发脚本的钉要现打测试用镜像，占一半以上）
 ```
 
 分层、不变量清单与改动类型对应的必过层见仓库根目录 [spec.md](../spec.md) 第 1 节。当前落地：
@@ -15,6 +15,7 @@ npm run regress    # 只跑回归网：src/regress/ 下的不变量扫描与页�
 - **L1 不变量扫描**（`src/regress/*.sweep.test.ts`）：对「助手可达的每一个位置 × 每一档缩放 × 三种显示器配置」跑放置与拖拽钳制，断言 spec 的 W1、W2、W3、W5。扫的是产品路径的组合（`clampDrag` 的横向 + `splitVerticalTarget` 的纵向），不是单个函数。
 - **L2 真引擎页面夹具**（`src/regress/taskcard.regress.test.ts`、`runner.smoke.test.ts`）：系统 WebKit 加载真实页面，桩替换 Tauri 桥，读元素矩形、DOM 结构与渲染出的文字，断言 C1–C9 与页面级 W3。收起、展开、圆钮偏移三个场景各留一张截图到 `regress-artifacts/`，可以直接打开看。
 - **检查器**（`src/regress/invariants.ts`）：纯函数，只做判定；每个都有正例与至少一枚反例。
+- **分发脚本的钉**（`src/regress/distribution.regress.test.ts`）：给打包、自检、发版的脚本逐个钉正例与反例，对应 [spec.md](../spec.md) §2 的 D1–D7；经 `src/regress/shell-runner.mjs` 驱动，自造假包需要 Xcode 命令行工具（`cc`）。
 
 L2 的运行条件：需要 Swift 工具链（Xcode Command Line Tools）。窗口完全在屏幕外，不需要任何系统权限，运行期间屏幕上不出现窗口；不要求开着 dev server，也不要求先构建。
 
@@ -23,6 +24,67 @@ L2 的运行条件：需要 Swift 工具链（Xcode Command Line Tools）。窗�
 `it.fails` 只用于 spec.md 里登记的已知 bug：bug 在则套件为绿，有人修了却没更新测试时会变红。
 
 纪律：修掉的 bug 必须在能表达它的最低层留回归钉，先红后绿。新增检查器时必须同时给反例——只测正例的检查器可能恒返回空。
+
+## 构建与发布
+
+用户怎么装见 [README](../README.md)「下载安装」。这一节讲产物怎么来的、怎么发出去。约束在 [spec.md](../spec.md) §2。
+
+### 脚本
+
+| 脚本 | 做什么 |
+|---|---|
+| `scripts/build-release.sh <输出目录>` | 唯一的出包入口，CI 与本机共用：构建 .app → 打 dmg → 自检 → 写 `SHA256SUMS` |
+| `scripts/verify-bundle.sh <dmg> <版本> [--sums <文件>]` | 产物自检 D1–D4；失败时末行是 `FAILED D<n>: 原因` |
+| `scripts/smoke-launch.sh <cc-pets.app \| 产物.dmg>` | 启动冒烟 D5，只在干净机器上有意义（CI 用）；前提不成立时末行 `BLOCKED:` |
+| `scripts/check-versions.sh [<仓库根>] [<tag>]` | 版本一致性 D7；首行输出 `version <版本>` |
+| `scripts/update-cask.sh <版本> <sha256> [<输出文件>]` | 生成 Homebrew 配方 `Casks/cc-pets.rb` |
+| `scripts/install.sh [--yes] [--no-install] [--check]` | 一键构建：检查并引导装齐依赖，再出包，可选装入「应用程序」；`--check` 只报告，不改任何文件 |
+
+退出码统一：0 通过；1 失败或检查未过；2 用法错误或前提不成立。前提不成立不是通过。
+
+本机出包：`scripts/build-release.sh build/out`，或 `scripts/install.sh --no-install`。产物名 `cc-pets_<版本>_aarch64.dmg`。本机与 CI 的命令相同，dmg 都没有自定义图标排版（打包器在 `CI=true` 时跳过 Finder 那一步：稳定，但打开是默认排布）。
+
+脚本要兼容 macOS 自带的 bash 3.2（CI 的 runner 也是它）：变量后面紧跟中文或全角标点时写 `${var}`，否则 bash 会把多字节字符吞进变量名，在 `set -u` 下报莫名其妙的 unbound variable。
+
+改完脚本跑 `shellcheck -x -P SCRIPTDIR scripts/*.sh scripts/lib/*.sh`（CI 跑的是同一条）：`-x -P SCRIPTDIR` 让 shellcheck 跟着 `source` 进来的 `scripts/lib/hdiutil.sh`，否则它会把库里定义的变量报成「未赋值」。
+
+### CI
+
+两条工作流，都跑在 GitHub 托管的 `macos-15`（arm64）runner 上，公开仓库免费。
+
+| 工作流 | 什么时候跑 | 做什么 |
+|---|---|---|
+| `CI` | 推 main、提 PR | `npm ci` → shellcheck → `npm run build` → `npm test`（含分发脚本的钉）→ `cargo test` |
+| `Release` | 推 `v*` tag；手动触发 | `build` 作业：D7 前提 → 构建 → 自检 D1–D4 → 启动冒烟 D5 → 上传产物。`release` 作业只在 tag 触发时接着跑：建 Release、传 dmg 与 `SHA256SUMS`、把配方提交回 main |
+
+CI 里会删掉 `src-tauri/.cargo/config.toml`：那是仓库自带的国内镜像配置，runner 在境外，走官方源。
+
+查结果与排错（本机装了 `gh` 并已登录；没装就看仓库的 Actions 页）：
+
+```bash
+gh run list --limit 5
+gh run watch <运行号> --exit-status
+gh run view <运行号> --log-failed                 # 只看失败步骤的日志
+gh run download <运行号> --name cc-pets-<版本> --dir <目录>   # 下载手动触发那次出的产物
+gh run rerun <运行号>                            # 重跑
+```
+
+只想演练出包、不发布：`gh workflow run release.yml --ref main`（或在 Actions 页点 Run workflow）。它只跑 `build` 作业。
+
+改 `.github/workflows/` 下的文件后，推送前跑 actionlint。工作流文件写错时整条工作流起不来，只留下一条没有作业的失败记录，CI 自己查不到自己。工作流级的 `env` 里不能用 `runner` 上下文，要用 runner 的临时目录就在步骤里写 `$RUNNER_TEMP`。
+
+runner 上的已知现象：`hdiutil` 偶发 `Resource temporarily unavailable`（校验、挂载）与 `Resource busy`（刚挂上就卸载），是那台机器上磁盘映像服务的瞬时争用。自检与冒烟脚本只对这两类报错做有界重试（`scripts/lib/hdiutil.sh`），别的报错立刻判失败；重试到底仍失败时作业会红，日志里带着 hdiutil 的原话，重跑一次即可。
+
+### 发版流程
+
+1. 改版本号：`package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 手改，`Cargo.lock` 由下一次 cargo 命令自动更新；`package-lock.json` 开头与根条目的 `version` 顺手对齐（D7 不查它，留着不一致不影响构建）。提交。
+2. 推 main，等 `CI` 绿。
+3. 手动触发 `Release`，下载产物。
+4. 装机，过下面的人工验收清单。
+5. 在同一个提交上打 annotated tag（说明就是 Release 说明），推 tag：自动发布并更新配方。
+6. `git pull`：配方那个提交来自 CI 机器人。
+
+tag 必须等于 `v` + 版本号，否则 D7 让 `build` 作业直接红。`release` 作业中途失败时 Release 可能已经建好，修好重跑即可，已上传的资产会被覆盖。
 
 ## 人工验收清单
 
@@ -55,6 +117,9 @@ L2 的运行条件：需要 Swift 工具链（Xcode Command Line Tools）。窗�
 25. **悬浮挥手**（同轮）：光标压上助手身体 → 挥爪一次；停在身上不连播（含 working 循环中、微动帧切换时——hover 读全帧并集蒙版，帧轮廓漂移不产生伪进入）；移开再靠近 → 再挥。busy 工作中悬浮也挥，挥完回工作动画。**拖拽/按压全程不挥，松手也不挥**（手势期 hover 冻结）。
 26. **点击卸任挥手**（同轮）：点助手只开/关聊天窗，不再触发挥手表情；working/done 行为与此前一致（busy 循环、完成跳一下）。以上 24-26 双皮肤（像素猫/lynn）各过一遍，换肤后静止/微动/悬浮照常。
 27. **圆钮贴头 + 卡片不缺角**（2026-12 贴边轮，回归钉）：有任务卡时把助手拖向屏幕左右缘——卡片窗到屏缘即停、**卡片始终完整可见**（不得缺角/被裁）；圆钮随助手一起滑到屏边，全程在助手头顶正上方（卡片被屏缘挡住后，圆钮在卡片底下滑过去追头顶）；收起态同验。圆钮小一圈（24px），悬停放大在贴边位置照常命中。
+28. **下载安装**（分发，对应 [spec.md](../spec.md) D1–D5）：从 Releases 下载 dmg → 拖进「应用程序」→「仍要打开」→ 运行；任务浮窗等基本功能正常。
+29. **Homebrew 安装与升级**（分发，D6）：`brew tap SoraYjy/cc-pets https://github.com/SoraYjy/cc-pets && brew install --cask cc-pets` → 首次信任后运行；下一个版本发布后 `brew upgrade --cask cc-pets` 能升级。
+30. **一键构建脚本**（分发）：干净 Mac（没有 Rust、Node）克隆仓库跑 `./scripts/install.sh` → 应用进入「应用程序」；已有 Rust 的机器重复跑 → 跳过安装直接构建；`--check` 只报告，不改任何文件。
 
 历史修复回归自检（每条对应一个已修复的 bug，发布后快速过一遍）：
 
@@ -84,7 +149,11 @@ L2 的运行条件：需要 Swift 工具链（Xcode Command Line Tools）。窗�
 - 拖拽为自绘实现，快速甩动的跟手性与系统原生略有差异；顶部贴线以形象头部为基准（从 alpha 蒙版跨全部动画帧实测取最高点），个别姿态会有 1–2px 级差异
 - 多显示器：助手拖不出当前显示器——左右与底部的边缘停止按所在显示器的工作区计算，上下或左右排列的另一块屏都拖不进去。单显示器不受影响。代码推导，未在多显示器实机确认
 - 助手拖到最顶（头顶贴菜单栏下缘）时，任务卡与圆钮落在菜单栏区域后面，看不见（缩放 1.5 除外，此时卡片翻到侧面）。按放置函数计算，未在真机上目视确认
-- 回归网目前的边界、各不变量的落地状态见 [spec.md](../spec.md) 第 1 节
+- 回归网目前的边界、各不变量的落地状态见 [spec.md](../spec.md) 第 1 节；分发这条线的见第 2 节
+- 分发产物的 dmg 没有自定义图标排版，打开是默认排布的两个图标（应用与「应用程序」）
+- runner 上 `hdiutil` 的瞬时故障只是被重试兜住，没有消除：重试到底仍失败时 `CI` 会红，重跑一次
+- 分发产物的 bundle 没有签名，可执行文件带链接器的 ad-hoc 签名，首次打开需要「仍要打开」。若设备管理策略按「有没有 bundle 签名」拦截，要改成 ad-hoc bundle 签名并重新验收
+- `Release` 的 `release` 作业（建 Release、传资产、配方提交回 main）只在推 tag 时运行，首个 tag 之前无法演练
 
 ## 换形象
 

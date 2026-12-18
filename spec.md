@@ -104,6 +104,7 @@ R3 的依据：贴边那一轮，牌堆平移的 3 枚金测全绿，界面却�
 | 编排与窗口（`main.ts`、窗口创建、拖拽、放置、z 序） | 以上全部，加 L3 |
 | 资产（`spritesheet`、`pet.json`） | 资产夹具、L2、L4 |
 | Rust 后端 | cargo 测试、L3 |
+| 分发（工作流、打包脚本、配方） | 脚本钉（`src/regress/distribution.regress.test.ts`，§2）、CI 自检（真实产物过 D1–D5）、人工安装验收（`docs/DEV.md` 清单 28–30） |
 | 发版 | 全部层，加 `docs/DEV.md` 清单中的主观项 |
 
 ### 1.6 夹具运行规则
@@ -156,3 +157,46 @@ R3 的依据：贴边那一轮，牌堆平移的 3 枚金测全绿，界面却�
 - 多显示器：助手拖不出当前显示器。左右与底部的边缘停止都按所在显示器的工作区计算，屏幕顶写死为 0；横向左、右与下方的副屏都拖不进去。底部这一条是 2026-12-10 加下限带来的，此前纵向无阻拦时可以拖到下方的副屏。单显示器不受影响。代码推导，未在多显示器实机确认，待定夺。
 - 助手拖到最顶（真实头顶贴菜单栏下缘）时，任务卡与圆钮落在菜单栏区域，看不见。按放置函数计算：缩放 0.5 时圆钮在 y 8~32，0.65 时 1~25，1.0 时 −15~9，都在菜单栏区域（0~38）内或屏外；缩放 1.5 走侧翻分支，正常。v2.1 起即如此。依据是窗口层级（菜单栏高于置顶窗），未在真机上目视确认，待定夺。
 - `clampDrag` 的纵向结果在产品路径中未被使用（拖拽帧只取它的横向）。它的「底部限制」只是自身语义的完整，不产生产品行为。
+
+## 2. 分发约束
+
+> 状态截至 2026-12-19。标记同 §1。§1.1 的原则在这里同样适用：机器能判的必须机器判，断言前先验前提。
+
+产品要能被不写代码的人装上。每条约束带 ID，可按 ID 核验。
+
+| ID | 不变量 | 由谁查 | 反例钉 |
+|---|---|---|---|
+| D1 | 发布用的 dmg 镜像完整：`hdiutil verify` 通过。 | `scripts/verify-bundle.sh` | 文件不存在；镜像里翻一个字节 |
+| D2 | 挂载后恰有一个 `cc-pets.app`；主执行文件是期望架构的 Mach-O；arm64 时 `codesign -dv` 读得到 ad-hoc 签名。 | 同上 | 可执行文件是脚本；Mach-O 的签名被剥掉 |
+| D3 | `CFBundleIdentifier` 是 `com.sora.cc-pets`，`CFBundleShortVersionString` 等于期望版本，`LSMinimumSystemVersion` 是 `13.0`。 | 同上 | 版本不符 |
+| D4 | `SHA256SUMS` 恰好一行，校验和与现算一致，文件名与镜像一致。 | 同上（`--sums`） | 校验和写错 |
+| D5 | 直接运行主执行文件：进程存活 10 秒，日志在启动后新出现 `app started`。 | `scripts/smoke-launch.sh`（接受 `.app` 或 dmg），只在 CI 跑 | 一启动就退出；已有实例在运行（判阻塞） |
+| D6 | brew 配方由发布作业按 Release 资产生成，同样的输入得到逐字节相同的文件。 | `scripts/update-cask.sh` | 重放后文件变了；输入格式非法 |
+| D7 | 四处产品版本号一致（`package.json`、`tauri.conf.json`、`Cargo.toml`、`Cargo.lock`）；发布时 tag 等于 `v` + 版本。 | `scripts/check-versions.sh` | 任一处落后；tag 与版本不符 |
+
+签名级别保持现状：bundle 不签名，可执行文件带 Apple Silicon 链接器的 ad-hoc 签名。D2 保证的是「与同事已在用的包同级」，不是「bundle 已签名」。要改成真正的 ad-hoc bundle 签名，会连带启用加固运行时，属于产品行为变化，须重新验收。
+
+退出码约定，全部分发脚本一致：0 通过；1 失败或检查未过；2 用法错误或前提不成立。前提不成立不是通过。
+
+| 层 | 判什么 | 状态 |
+|---|---|---|
+| 脚本钉（`src/regress/distribution.regress.test.ts`，在 `npm test` 与 `npm run regress` 里） | D1–D7 的判定逻辑、脚本的网络分支、hdiutil 瞬时故障的处理 | 已有，47 项 |
+| CI `check` 作业 | 构建、全量测试、cargo 测试、shellcheck | 已有；2026-12-19 在 runner 上通过 |
+| CI `Release` 的 `build` 作业 | CI 出的真实产物过 D1–D5 | 已有；2026-12-19 手动触发实跑通过（产物下载后再过一遍本机自检，D1–D4 一致）。手动触发可单独演练，不打 tag |
+| CI `Release` 的 `release` 作业 | 建 Release、传资产、更新配方 | 待首个 tag 实跑 |
+| 人工 | 干净机器上的三种安装（dmg、Homebrew、脚本） | `docs/DEV.md` 清单 28–30 |
+
+规则：
+
+1. 推送 `v*` tag 即发布。tag 之前必须先手动触发一次 `Release` 并装机验收，同一个提交再打 tag。
+2. 产物先过 D1–D5 才上传。自检不过，作业红，没有产物上传。
+3. CI 与本机跑同一份打包脚本（`scripts/build-release.sh`），不维护两套出包逻辑。
+4. 一键构建脚本不改任何用户级文件：shell 启动文件、`~/.gitconfig`、用户级 cargo 与 npm 配置。
+5. 改 `.github/workflows/` 下的文件后，推送前跑 actionlint。工作流文件写错时整条工作流起不来，CI 自己查不到自己。
+6. `hdiutil` 只对两类瞬时报错重试（`Resource temporarily unavailable`、`Resource busy`，有界退避），其它报错立刻判失败。卸载失败必须报出来，不得留下一个挂着的镜像。
+
+尚未验证的事项：
+
+- `release` 作业（建 Release、传资产、配方提交回主仓库）没有演练过，要等第一个 tag。
+- 干净机器（没有命令行工具、没有 Rust）上跑 `scripts/install.sh` 没有实测。
+- Homebrew 实装没有实测，要等 Release 资产存在。
