@@ -56,7 +56,9 @@ done
 
 # ---- D1：镜像完整 ----
 [ -f "$dmg" ] || fail D1 "找不到文件：$dmg"
-hdiutil verify -quiet "$dmg" >/dev/null 2>&1 || fail D1 "镜像校验不通过（hdiutil verify）"
+# 失败时把 hdiutil 的原话带上：runner 上见过原因不明的偶发失败，吞掉报错就无从查起
+verify_err="$(hdiutil verify "$dmg" 2>&1 >/dev/null)" || fail D1 \
+  "镜像校验不通过（hdiutil verify）：$(printf '%s' "$verify_err" | tr '\n' ' ')｜当时已挂载镜像 $(hdiutil info | grep -c '^image-path' || true) 个"
 echo "D1 ok: 镜像完整"
 
 # ---- 挂载：之后任何一步失败都要保证卸载 ----
@@ -66,8 +68,8 @@ unmount() {
     hdiutil detach "$mount_point" -quiet -force >/dev/null 2>&1 || true
   rmdir "$mount_point" >/dev/null 2>&1 || true
 }
-hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mount_point" -quiet >/dev/null 2>&1 ||
-  fail D1 "镜像挂载失败"
+attach_err="$(hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mount_point" 2>&1 >/dev/null)" ||
+  fail D1 "镜像挂载失败：$(printf '%s' "$attach_err" | tr '\n' ' ')"
 trap unmount EXIT
 
 # ---- D2：包内容 ----

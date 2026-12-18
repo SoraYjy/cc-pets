@@ -13,6 +13,7 @@ import {
   shellPath,
   startProcess,
   writeFile,
+  type ShellResult,
 } from "./shell-runner.mjs";
 
 // 分发脚本的回归钉（spec.md §2 分发约束）。脚本判定的是产物与发版流程，
@@ -116,6 +117,29 @@ describe("check-node-version.sh", () => {
 });
 
 describe("verify-bundle.sh", () => {
+  // 反例钉共用：退出 1 且末行是 FAILED D<id>。对不上时，把脚本输出、hdiutil 此刻的
+  // 原话和挂载情况一起带进断言信息——CI 的 runner 上见过一次原因不明的偶发
+  // 「镜像校验不通过」，本机复现不出来，得让失败自己说话。
+  async function expectFailure(r: ShellResult, id: string, dmg: string): Promise<void> {
+    if (r.code === 1 && lastLine(r.stdout).startsWith(`FAILED ${id}`)) return;
+    const again = await run("/usr/bin/hdiutil", ["verify", dmg]);
+    const info = await run("/usr/bin/hdiutil", ["info"]);
+    const mounted = info.stdout.split("\n").filter((l) => l.startsWith("image-path"));
+    throw new Error(
+      [
+        `expected exit 1 with FAILED ${id}, got exit ${r.code}`,
+        "--- script output ---",
+        r.stdout.trim(),
+        r.stderr.trim(),
+        `--- hdiutil verify 现在的结果（exit ${again.code}）---`,
+        again.stdout.trim(),
+        again.stderr.trim(),
+        `--- hdiutil info（已挂载镜像 ${mounted.length} 个）---`,
+        mounted.join("\n"),
+      ].join("\n"),
+    );
+  }
+
   it("passes a bundle on par with the real artifact: D1 D2 D3", async () => {
     const r = await runScript("verify-bundle.sh", [goodDmg, "9.9.9"]);
     expect(r.code).toBe(0);
@@ -123,9 +147,9 @@ describe("verify-bundle.sh", () => {
   }, 60_000);
 
   it("D1: a missing image fails", async () => {
-    const r = await runScript("verify-bundle.sh", [pathJoin(tmp, "nope.dmg"), "9.9.9"]);
-    expect(r.code).toBe(1);
-    expect(lastLine(r.stdout)).toMatch(/^FAILED D1/);
+    const dmg = pathJoin(tmp, "nope.dmg");
+    const r = await runScript("verify-bundle.sh", [dmg, "9.9.9"]);
+    await expectFailure(r, "D1", dmg);
   }, 60_000);
 
   it("D1: one flipped byte inside the image fails", async () => {
@@ -135,15 +159,13 @@ describe("verify-bundle.sh", () => {
     await run("/bin/cp", [goodDmg, bad]);
     flipByte(bad, 4096);
     const r = await runScript("verify-bundle.sh", [bad, "9.9.9"]);
-    expect(r.code).toBe(1);
-    expect(lastLine(r.stdout)).toMatch(/^FAILED D1/);
+    await expectFailure(r, "D1", bad);
   }, 60_000);
 
   it("D2: an executable without any signature fails", async () => {
     const dmg = await makeBundle(pathJoin(tmp, "script"), { executable: "script" });
     const r = await runScript("verify-bundle.sh", [dmg, "9.9.9"]);
-    expect(r.code).toBe(1);
-    expect(lastLine(r.stdout)).toMatch(/^FAILED D2/);
+    await expectFailure(r, "D2", dmg);
   }, 60_000);
 
   // 上一枚在「不是 Mach-O」那里就倒了，走不到签名检查。这一枚是真正的
@@ -151,8 +173,7 @@ describe("verify-bundle.sh", () => {
   it("D2: a Mach-O whose signature was stripped fails", async () => {
     const dmg = await makeBundle(pathJoin(tmp, "unsigned"), { executable: "macho-unsigned" });
     const r = await runScript("verify-bundle.sh", [dmg, "9.9.9"]);
-    expect(r.code).toBe(1);
-    expect(lastLine(r.stdout)).toMatch(/^FAILED D2/);
+    await expectFailure(r, "D2", dmg);
   }, 60_000);
 
   it("D3: a version mismatch fails and names both versions", async () => {
