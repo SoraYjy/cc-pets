@@ -37,6 +37,8 @@ export interface PageRunner {
   snapshot(path: string): Promise<SnapshotInfo>;
   /** 仅供测试：模拟执行器被系统杀死（SIGKILL） */
   kill(): void;
+  /** 仅供测试：模拟管道先断、退出事件后到（stdin 上冒出 EPIPE） */
+  breakPipe(): void;
   /** 订阅执行器事件；返回取消函数 */
   onEvent(listener: (event: RunnerEvent) => void): () => void;
   close(): Promise<void>;

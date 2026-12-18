@@ -84,6 +84,17 @@ export function startPageRunner() {
       failAll(blocked);
       for (const l of listeners) l({ ev: "exit", code, signal });
     });
+    // stdin 的 error 必须有人接。执行器刚死、退出事件还没送到时，在途的写入会以
+    // EPIPE 失败；没人接就是未捕获异常——测试全过，整轮照样判失败（首次 CI
+    // 实证）。管道断掉说明对面已经不在了，收编成同一个阻塞原因。
+    child.stdin.on("error", (err) => {
+      const blocked = new Error(
+        `BLOCKED: 执行器已退出（stdin 写入失败：${err.message}）${eventTrail()}`,
+      );
+      // 退出事件先到时保留它给出的原因（带真实的退出码或信号）
+      if (!stalled) stalled = blocked;
+      failAll(stalled);
+    });
     child.stdout.on("data", (d) => {
       buf += d.toString();
       let nl;
@@ -176,6 +187,15 @@ export function startPageRunner() {
       // 仅供测试：模拟执行器被系统杀死（内存吃紧时的 jetsam、解释器崩溃）
       kill() {
         child.kill("SIGKILL");
+      },
+      // 仅供测试：模拟「管道先断、退出事件后到」——执行器刚死时在途的 stdin
+      // 写入以 EPIPE 失败。这个时序本机碰不到，runner 上碰到了。
+      breakPipe() {
+        const err = new Error("write EPIPE");
+        err.code = "EPIPE";
+        err.errno = -32;
+        err.syscall = "write";
+        child.stdin.emit("error", err);
       },
       onEvent(listener) {
         listeners.add(listener);

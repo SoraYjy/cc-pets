@@ -125,3 +125,13 @@ it("a runner that died reports BLOCKED with the exit reason and close() still re
   await fresh.close();
   expect(Date.now() - closing, "close 不应挂起").toBeLessThan(2_000);
 }, 30_000);
+
+// 回归钉（2026-12-19 首次 CI 实证）：执行器刚死、退出事件还没送到驱动时，在途的
+// stdin 写入会以 EPIPE 失败。这个 error 事件没人接，就是未捕获异常——268 个测试
+// 全过，整轮照样判失败。驱动必须把它收编成 BLOCKED。
+it("a broken pipe is reported as BLOCKED, never as an unhandled error", async () => {
+  const fresh = await startPageRunner();
+  fresh.breakPipe(); // 「管道先断、退出事件后到」：本机碰不到这个时序，只能模拟
+  await expect(fresh.eval("return 1")).rejects.toThrow(/^BLOCKED: 执行器已退出/);
+  await fresh.close();
+}, 30_000);
