@@ -5,6 +5,10 @@ on:
   pull_request:
 permissions:
   contents: read
+# 默认的外壳是 bash -e，不带 pipefail：管道里前一段失败会被后一段盖住。显式指定 bash 才有
+defaults:
+  run:
+    shell: bash
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true

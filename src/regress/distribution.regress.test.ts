@@ -8,6 +8,7 @@ import {
   pathJoin,
   readFile,
   removeDir,
+  repoRoot,
   run,
   runScript,
   shellPath,
@@ -494,6 +495,7 @@ describe("install.sh --check", () => {
     expect(output(r)).toContain("不通");
     expect(lastLine(output(r))).toMatch(/^检查未通过/);
   }, 60_000);
+
 });
 
 describe("verify-bundle.sh when hdiutil is briefly busy", () => {
@@ -533,4 +535,265 @@ describe("verify-bundle.sh when hdiutil is briefly busy", () => {
     const info = await run("/usr/bin/hdiutil", ["info"]);
     expect(info.stdout, "脚本退出后镜像仍然挂着").not.toContain(goodDmg);
   }, 60_000);
+
+});
+
+describe("publish-release.sh", () => {
+  // 假 gh：每次调用的参数记进日志；「Release 存不存在」「是不是草稿」用两个标记文件表示，
+  // 钉据此断言外面看得到什么。FAIL_STEP 指定在哪一步失败。
+  async function stubGh(name: string): Promise<{ dir: string; log: string; state: string }> {
+    const dir = pathJoin(tmp, `stub-gh-${name}`);
+    const log = pathJoin(dir, "calls.log");
+    const state = pathJoin(dir, "state");
+    await run("/bin/mkdir", ["-p", dir, state]);
+    writeFile(
+      pathJoin(dir, "gh"),
+      [
+        "#!/bin/sh",
+        'echo "$*" >> "$STUB_LOG"',
+        '[ "$1" = release ] || { echo "stub gh: 不认识的子命令 $1" >&2; exit 2; }',
+        'act="$2"; shift 2',
+        'case "$act" in',
+        "  view)",
+        '    [ -f "$STUB_STATE/exists" ] || { echo "release not found" >&2; exit 1; }',
+        "    ;;",
+        "  create)",
+        '    prev=""',
+        '    for a in "$@"; do',
+        '      [ "$prev" = "--notes-file" ] && cp "$a" "$STUB_STATE/notes"',
+        '      [ "$a" = "--draft" ] && touch "$STUB_STATE/draft"',
+        '      prev="$a"',
+        "    done",
+        '    [ -f "$STUB_STATE/notes" ] || exit 1',
+        '    if [ "$FAIL_STEP" = create ]; then echo "create failed" >&2; exit 1; fi',
+        '    touch "$STUB_STATE/exists"',
+        "    ;;",
+        "  upload)",
+        // 第一个参数是 tag，不是文件
+        '    shift',
+        '    for a in "$@"; do',
+        '      case "$a" in --*) ;; *) [ -f "$a" ] || { echo "no such asset: $a" >&2; exit 1; } ;; esac',
+        "    done",
+        '    if [ "$FAIL_STEP" = upload ]; then echo "upload failed" >&2; exit 1; fi',
+        "    ;;",
+        "  edit)",
+        '    if [ "$FAIL_STEP" = edit ]; then echo "edit failed" >&2; exit 1; fi',
+        '    rm -f "$STUB_STATE/draft"',
+        "    ;;",
+        '  *) echo "stub gh: 不认识的 gh release $act" >&2; exit 2 ;;',
+        "esac",
+        "exit 0",
+        "",
+      ].join("\n"),
+    );
+    await run("/bin/chmod", ["+x", pathJoin(dir, "gh")]);
+    return { dir, log, state };
+  }
+  // 断言失败时把脚本的输出带进断言信息
+  const show = (r: ShellResult): string => `\n--- 标准输出 ---\n${r.stdout}\n--- 标准错误 ---\n${r.stderr}`;
+  const ghCalls = async (log: string): Promise<string[]> => {
+    const r = await run("/bin/cat", [log]);
+    return r.code === 0 ? r.stdout.split("\n").filter((l) => l !== "") : [];
+  };
+  const exists = async (path: string): Promise<boolean> =>
+    (await run("/bin/test", ["-e", path])).code === 0;
+
+  // 一个带远端的小仓库，发布脚本在里面提交配方。测试身份用 -c 逐条给，
+  // 全局配置整体屏蔽，钉在哪台机器上跑都一样。
+  const tester = ["-c", "user.name=tester", "-c", "user.email=tester@example.com"];
+  async function makeRepo(
+    name: string,
+    tag: string,
+    annotated = true,
+  ): Promise<{ dir: string; remote: string }> {
+    const dir = pathJoin(tmp, `repo-${name}`);
+    const remote = pathJoin(tmp, `remote-${name}.git`);
+    await run("/usr/bin/git", ["init", "--bare", "--quiet", remote]);
+    await run("/usr/bin/git", ["init", "--quiet", dir]);
+    await run("/bin/mkdir", ["-p", pathJoin(dir, "scripts")]);
+    await run("/bin/cp", [pathJoin(repoRoot(), "scripts", "update-cask.sh"), pathJoin(dir, "scripts")]);
+    const git = (args: string[]): Promise<ShellResult> => run("/usr/bin/git", ["-C", dir, ...args]);
+    await git(["checkout", "-q", "-b", "main"]);
+    await git(["add", "."]);
+    await git([...tester, "commit", "-q", "-m", "feat: one"]);
+    await git(["remote", "add", "origin", remote]);
+    await git(["push", "-q", "-u", "origin", "main"]);
+    await git(annotated ? [...tester, "tag", "-a", tag, "-m", "Release 说明：第一条"] : ["tag", tag]);
+    await git(["push", "-q", "origin", tag]);
+    return { dir, remote };
+  }
+  const remoteGit = (remote: string, args: string[]): Promise<ShellResult> =>
+    run("/usr/bin/git", ["--git-dir", remote, ...args]);
+
+  // 假产物：不是真镜像，发布这一步只认文件名、存在性与校验和
+  async function makeArtifacts(name: string, version = "2.2.0", sums?: string): Promise<string> {
+    const dir = pathJoin(tmp, `artifacts-${name}`);
+    await run("/bin/mkdir", ["-p", dir]);
+    const dmg = pathJoin(dir, `cc-pets_${version}_aarch64.dmg`);
+    writeFile(dmg, "not a real image; the publish step only ships it\n");
+    const sha = (await run("/usr/bin/shasum", ["-a", "256", dmg])).stdout.split(/\s+/)[0];
+    writeFile(pathJoin(dir, "SHA256SUMS"), `${sums ?? sha}  cc-pets_${version}_aarch64.dmg\n`);
+    return dir;
+  }
+  const shaOf = async (dmg: string): Promise<string> =>
+    (await run("/usr/bin/shasum", ["-a", "256", dmg])).stdout.split(/\s+/)[0];
+
+  async function publish(
+    repo: string,
+    artifacts: string,
+    tag: string,
+    stub: { dir: string; log: string; state: string },
+    failStep = "",
+  ): Promise<ShellResult> {
+    return runScript("publish-release.sh", [tag, artifacts], {
+      cwd: repo,
+      env: {
+        PATH: `${stub.dir}:${shellPath()}`,
+        GH_TOKEN: "stub-token",
+        STUB_LOG: stub.log,
+        STUB_STATE: stub.state,
+        FAIL_STEP: failStep,
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_NOSYSTEM: "1",
+      },
+    });
+  }
+  const BOT_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com";
+
+  it("D8: a missing image stops before gh is called", async () => {
+    const { dir: repo } = await makeRepo("missing", "v2.2.0");
+    const dir = await makeArtifacts("missing");
+    await run("/bin/rm", [pathJoin(dir, "cc-pets_2.2.0_aarch64.dmg")]);
+    const stub = await stubGh("missing");
+    const r = await publish(repo, dir, "v2.2.0", stub);
+    expect(r.code, show(r)).toBe(1);
+    expect(lastLine(r.stdout)).toMatch(/^FAILED D8/);
+    expect(await ghCalls(stub.log), "Release 不该被建出来").toEqual([]);
+  }, 60_000);
+
+  it("D8: a tag that names another version than the artifact is refused", async () => {
+    const { dir: repo } = await makeRepo("tag-mismatch", "v2.3.0");
+    const stub = await stubGh("tag-mismatch");
+    const r = await publish(repo, await makeArtifacts("tag-mismatch"), "v2.3.0", stub);
+    expect(r.code, show(r)).toBe(1);
+    expect(lastLine(r.stdout)).toMatch(/^FAILED D8/);
+    expect(await ghCalls(stub.log)).toEqual([]);
+  }, 60_000);
+
+  it("D4: a checksum file that disagrees with the image is refused", async () => {
+    const { dir: repo } = await makeRepo("sums-wrong", "v2.2.0");
+    const dir = await makeArtifacts("sums-wrong", "2.2.0", "0".repeat(64));
+    const stub = await stubGh("sums-wrong");
+    const r = await publish(repo, dir, "v2.2.0", stub);
+    expect(r.code, show(r)).toBe(1);
+    expect(lastLine(r.stdout)).toMatch(/^FAILED D4/);
+    expect(await ghCalls(stub.log)).toEqual([]);
+  }, 60_000);
+
+  it("D8: publishes only after both assets are uploaded, then commits the cask as the CI bot", async () => {
+    const { dir: repo, remote } = await makeRepo("ok", "v2.2.0");
+    const dir = await makeArtifacts("ok");
+    const stub = await stubGh("ok");
+    const r = await publish(repo, dir, "v2.2.0", stub);
+    expect(r.code, show(r)).toBe(0);
+    expect(lastLine(r.stdout)).toMatch(/^D8 ok/);
+
+    const calls = await ghCalls(stub.log);
+    const dmg = pathJoin(dir, "cc-pets_2.2.0_aarch64.dmg");
+    expect(calls[0]).toBe("release view v2.2.0");
+    expect(calls[1]).toMatch(/^release create v2\.2\.0 /);
+    expect(calls[1]).toContain("--draft");
+    expect(calls[2]).toBe(`release upload v2.2.0 ${dmg} ${pathJoin(dir, "SHA256SUMS")} --clobber`);
+    expect(calls[3]).toBe("release edit v2.2.0 --draft=false");
+    expect(calls).toHaveLength(4);
+    expect(await exists(pathJoin(stub.state, "draft")), "发布完不该还是草稿").toBe(false);
+    expect(readFile(pathJoin(stub.state, "notes"))).toBe("Release 说明：第一条\n");
+
+    const head = await remoteGit(remote, ["log", "-1", "--format=%an|%ae|%s", "main"]);
+    expect(head.stdout.trim()).toBe(`github-actions[bot]|${BOT_EMAIL}|brew: cc-pets 2.2.0`);
+    const cask = await remoteGit(remote, ["show", "main:Casks/cc-pets.rb"]);
+    expect(cask.stdout).toContain(`sha256 "${await shaOf(dmg)}"`);
+    expect(cask.stdout).toContain('version "2.2.0"');
+  }, 60_000);
+
+  it("release notes come from an annotated tag", async () => {
+    const { dir: repo } = await makeRepo("notes-annotated", "v2.2.0");
+    const stub = await stubGh("notes-annotated");
+    const r = await publish(repo, await makeArtifacts("notes-annotated"), "v2.2.0", stub);
+    expect(r.code, show(r)).toBe(0);
+    expect(readFile(pathJoin(stub.state, "notes"))).toBe("Release 说明：第一条\n");
+  }, 60_000);
+
+  it("release notes fall back to the commit list for a lightweight tag", async () => {
+    const { dir: repo } = await makeRepo("notes-lightweight", "v2.2.0", false);
+    const stub = await stubGh("notes-lightweight");
+    const r = await publish(repo, await makeArtifacts("notes-lightweight"), "v2.2.0", stub);
+    expect(r.code, show(r)).toBe(0);
+    expect(readFile(pathJoin(stub.state, "notes")).trimEnd().split("\n").pop()).toMatch(/ feat: one$/);
+  }, 60_000);
+
+  it("D8: a failed upload leaves the release unpublished", async () => {
+    const { dir: repo } = await makeRepo("upload-fails", "v2.2.0");
+    const stub = await stubGh("upload-fails");
+    const r = await publish(repo, await makeArtifacts("upload-fails"), "v2.2.0", stub, "upload");
+    expect(r.code, show(r)).toBe(1);
+    expect(lastLine(r.stdout)).toMatch(/^FAILED D8/);
+    const calls = await ghCalls(stub.log);
+    expect(calls.some((c) => c.startsWith("release edit"))).toBe(false);
+    expect(await exists(pathJoin(stub.state, "draft")), "失败的发布外面不该看得到").toBe(true);
+  }, 60_000);
+
+  it("D8: a rerun after a failed upload reuses the release instead of creating another", async () => {
+    const { dir: repo } = await makeRepo("rerun", "v2.2.0");
+    const dir = await makeArtifacts("rerun");
+    const stub = await stubGh("rerun");
+    const first = await publish(repo, dir, "v2.2.0", stub, "upload");
+    expect(first.code, show(first)).toBe(1);
+    const r = await publish(repo, dir, "v2.2.0", stub);
+    expect(r.code, show(r)).toBe(0);
+    const count = async (prefix: string): Promise<number> =>
+      (await ghCalls(stub.log)).filter((c) => c.startsWith(`release ${prefix}`)).length;
+    expect(await count("create")).toBe(1);
+    expect(await count("upload")).toBe(2);
+    expect(await count("edit")).toBe(1);
+  }, 60_000);
+
+  it("D8: a rerun after a complete publish pushes nothing new", async () => {
+    const { dir: repo, remote } = await makeRepo("idempotent", "v2.2.0");
+    const dir = await makeArtifacts("idempotent");
+    const stub = await stubGh("idempotent");
+    const first = await publish(repo, dir, "v2.2.0", stub);
+    expect(first.code, show(first)).toBe(0);
+    const before = (await remoteGit(remote, ["rev-parse", "main"])).stdout;
+    const r = await publish(repo, dir, "v2.2.0", stub);
+    expect(r.code, show(r)).toBe(0);
+    expect((await remoteGit(remote, ["rev-parse", "main"])).stdout).toBe(before);
+    expect((await ghCalls(stub.log)).filter((c) => c.startsWith("release create"))).toHaveLength(1);
+  }, 60_000);
+});
+
+describe("workflows", () => {
+  const workflow = (name: string): string =>
+    readFile(pathJoin(repoRoot(), ".github", "workflows", name));
+
+  // GitHub 默认给 run 步骤的外壳是 bash -e，不带 pipefail：
+  // `check-versions.sh | sed` 里前者失败会被后者盖住，D7 的 tag 前提就形同虚设
+  it.each(["ci.yml", "release.yml"])("%s runs its steps with pipefail on", (name) => {
+    expect(workflow(name)).toMatch(/^defaults:\n  run:\n    shell: bash$/m);
+  });
+
+  it("the release job keeps the artifact outside the workspace that checkout empties", () => {
+    // actions/checkout 进到一个没有 .git 的目录时，会先删光里面的东西
+    const text = workflow("release.yml");
+    const step = /- uses: actions\/download-artifact@[^\n]*\n\s+with:\n((?:[ \t]+[^\n]*\n)+)/.exec(text);
+    if (step === null) throw new Error("release.yml 里找不到 download-artifact 步骤");
+    const path = /^[ \t]+path: (.+)$/m.exec(step[1])?.[1] ?? "";
+    expect(path, "产物目录要在工作区之外（$RUNNER_TEMP）").toMatch(/runner\.temp|RUNNER_TEMP/);
+  });
+
+  it("the release job leaves every action to the pinned publish script", () => {
+    const job = workflow("release.yml").split(/\n  release:\n/)[1] ?? "";
+    expect(job, "发布逻辑写在钉得到脚本里，不内联在工作流里").not.toMatch(/run: \|/);
+    expect(job).toMatch(/run: scripts\/publish-release\.sh /);
+  });
 });

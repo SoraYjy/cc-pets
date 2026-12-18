@@ -46,6 +46,9 @@ export function flipByte(path: string, offset: number): void;
 
 export function pathJoin(...parts: string[]): string;
 
+/** 仓库根目录（run 与 runScript 的默认工作目录） */
+export function repoRoot(): string;
+
 export function isDarwin(): boolean;
 
 /** 当前进程的 PATH */

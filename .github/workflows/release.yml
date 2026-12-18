@@ -5,6 +5,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# 默认的外壳是 bash -e，不带 pipefail：D7 那一步里 check-versions.sh 的失败会被 sed 盖住。
+# 显式指定 bash 才带 pipefail
+defaults:
+  run:
+    shell: bash
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
@@ -52,38 +57,16 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: cc-pets-${{ needs.build.outputs.version }}
-          path: out
+          # 放在工作区之外：下一步的 checkout 进到一个没有 .git 的目录时，会先删光里面的东西
+          path: ${{ runner.temp }}/out
       - uses: actions/checkout@v7
         with:
           ref: main
           fetch-depth: 0
-      - name: 发布
+      # 发布的每一步都在这个脚本里，钉得住；不内联在工作流里
+      - name: 发布并更新配方
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          version="${TAG#v}"
-          dmg="out/cc-pets_${version}_aarch64.dmg"
-          test -f "$dmg" && test -f out/SHA256SUMS
-          git tag -l --format='%(contents)' "$TAG" > notes.md
-          if ! grep -q '[^[:space:]]' notes.md; then
-            prev=$(git describe --tags --abbrev=0 "$TAG"^ 2>/dev/null || true)
-            git log --oneline ${prev:+$prev..}"$TAG" > notes.md
-          fi
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --verify-tag --title "cc-pets $version" --notes-file notes.md
-          fi
-          gh release upload "$TAG" "$dmg" out/SHA256SUMS --clobber
-      - name: 更新 brew 配方
-        run: |
-          sha=$(awk 'NR==1{print $1}' out/SHA256SUMS)
-          scripts/update-cask.sh "${GITHUB_REF_NAME#v}" "$sha"
-          if [ -n "$(git status --porcelain -- Casks/cc-pets.rb)" ]; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add Casks/cc-pets.rb
-            git commit -m "brew: cc-pets ${GITHUB_REF_NAME#v}"
-            git push origin HEAD:main
-          fi
+        run: scripts/publish-release.sh "$GITHUB_REF_NAME" "$RUNNER_TEMP/out"
       - name: 下载地址可达
-        run: curl -fsIL -o /dev/null "https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/cc-pets_${GITHUB_REF_NAME#v}_aarch64.dmg"
+        run: curl -fsIL --retry 5 --retry-delay 2 --retry-all-errors -o /dev/null "https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/cc-pets_${GITHUB_REF_NAME#v}_aarch64.dmg"

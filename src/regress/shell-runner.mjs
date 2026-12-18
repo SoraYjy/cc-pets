@@ -30,6 +30,11 @@ export function pathJoin(...parts) {
   return join(...parts);
 }
 
+/** 仓库根目录（run 与 runScript 的默认工作目录） */
+export function repoRoot() {
+  return REPO;
+}
+
 export function isDarwin() {
   return process.platform === "darwin";
 }
