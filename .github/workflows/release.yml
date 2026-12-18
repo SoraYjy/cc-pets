@@ -8,8 +8,8 @@ permissions:
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
-env:
-  OUT: ${{ runner.temp }}/out
+# 产物目录用 runner 的默认环境变量 $RUNNER_TEMP 指定：runner 这个上下文在
+# 工作流级的 env 里不可用，写在那里整个文件会被判无效。
 jobs:
   build:
     runs-on: macos-15
@@ -34,11 +34,11 @@ jobs:
       - run: rustup set profile minimal
       - run: rm src-tauri/.cargo/config.toml
       - run: npm ci
-      - run: scripts/build-release.sh "$OUT"
+      - run: scripts/build-release.sh "$RUNNER_TEMP/out"
       - name: D5 启动冒烟
         run: |
           mnt=$(mktemp -d)
-          hdiutil attach "$OUT"/*.dmg -nobrowse -readonly -mountpoint "$mnt" -quiet
+          hdiutil attach "$RUNNER_TEMP"/out/*.dmg -nobrowse -readonly -mountpoint "$mnt" -quiet
           status=0
           scripts/smoke-launch.sh "$mnt/cc-pets.app" || status=$?
           hdiutil detach "$mnt" -quiet
@@ -46,7 +46,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: cc-pets-${{ steps.premise.outputs.version }}
-          path: ${{ env.OUT }}
+          path: ${{ runner.temp }}/out
           retention-days: 14
   release:
     needs: build
