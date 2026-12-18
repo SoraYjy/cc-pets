@@ -21,7 +21,7 @@
 set -euo pipefail
 
 usage() {
-  echo "用法：$0 <cc-pets.app>" >&2
+  echo "用法：$0 <cc-pets.app | 产物.dmg>" >&2
   exit 2
 }
 blocked() {

@@ -550,6 +550,19 @@ describe("verify-bundle.sh when hdiutil is briefly busy", () => {
     expect(info.stdout, "脚本退出后镜像仍然挂着").not.toContain(goodDmg);
   }, 60_000);
 
+  it("gives up after a bounded number of attempts", async () => {
+    const stub = await stubHdiutil(
+      "verify-stuck",
+      "verify",
+      99,
+      "hdiutil: verify failed - Resource temporarily unavailable",
+    );
+    const r = await runScript("verify-bundle.sh", [goodDmg, "9.9.9"], {
+      env: { PATH: `${stub.dir}:${shellPath()}`, ...stub.env },
+    });
+    await expectExit(r, 1, "D1", goodDmg);
+    expect(await calls(stub.log, "verify")).toBe(6);
+  }, 60_000);
 });
 
 describe("install-app.sh", () => {
