@@ -36,6 +36,8 @@ hdiutil_retry() {
       rm -f "$err_file"
       return 1
     fi
+    # 留痕：通过的运行也要看得出这里等过
+    echo "hdiutil 暂时不可用（${hdiutil_err}），第 ${attempt} 次失败，稍后重试" >&2
     sleep "$(awk -v n="$attempt" -v base="$retry_base" 'BEGIN { print n * base }')"
   done
 }

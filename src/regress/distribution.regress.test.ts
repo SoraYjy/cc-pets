@@ -509,6 +509,8 @@ describe("verify-bundle.sh when hdiutil is briefly busy", () => {
     });
     await expectExit(r, 0, "D3", goodDmg);
     expect(await calls(stub.log, "verify")).toBe(3);
+    // 重试要在标准错误上留痕：绿着的运行也要看得出重试发生过
+    expect(r.stderr).toMatch(/Resource temporarily unavailable/);
   }, 60_000);
 
   it("D1: never retries any other failure", async () => {
