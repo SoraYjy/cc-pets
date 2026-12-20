@@ -1,23 +1,27 @@
 #!/usr/bin/env bash
 # 发布（spec.md §2 分发约束，D8）：把已经过 D1–D5 的产物发成 Release，再把 brew 配方提交回 main。
-# 只有 CI 的 release 作业调用。这条路径在第一个 tag 之前没法在 runner 上演练，
-# 所以每一步都钉在 src/regress/distribution.regress.test.ts 里（假的 gh、本地的 git 远端）。
+# 只有 CI 的 release 作业调用。每一步都钉在 src/regress/distribution.regress.test.ts 里
+# （假的 gh、本地的 git 远端）；作业外壳用 --rehearse 在 runner 上走一遍。
 #
-# 用法：publish-release.sh <tag> <产物目录>
+# 用法：publish-release.sh [--rehearse] <tag | latest> <产物目录>
 #   在 main 的检出里运行：tag 要在本地，origin 指向要发布的仓库。
 # 环境：GH_TOKEN    gh 的登录令牌（CI 里给的是 GITHUB_TOKEN）
-# 退出：0 已发布；1 失败（标准输出末行 FAILED D<n>: 原因）；
+# 退出：0 已发布（演练：已走通）；1 失败（标准输出末行 FAILED D<n>: 原因）；
 # 2 用法错误或前提不成立（标准输出末行 BLOCKED: 原因）。
 #
 # 中途失败后重跑是安全的，靠三条规矩：
 #   - 产物不齐不动手：缺 dmg 或 SHA256SUMS 就在调用 gh 之前退出，不留一个空的 Release。
-#   - 资产传完才公开：先建草稿，上传成功后再发布。失败时外面看不到没传完的版本。
+#   - 资产传完才公开：先建草稿，资产上传成功后再发布。失败时外面看不到没传完的版本。
 #   - 重跑不重复建：Release 已存在就只覆盖上传资产；配方内容没变就不提交。
+#
+# --rehearse：走一遍发布作业而不发布。用最近的 tag（latest）建草稿、传两个资产，然后把草稿删掉；
+# 不公开、不提交配方，半路失败也不留草稿。这个 tag 已经有 Release 时拒绝演练——覆盖上传会动到
+# 已公开的资产。所以演练只在「版本号已经推进、tag 还没打」的那段时间里做得通。
 
 set -euo pipefail
 
 usage() {
-  echo "用法：$0 <tag> <产物目录>，tag 形如 v2.2.0" >&2
+  echo "用法：$0 [--rehearse] <tag | latest> <产物目录>，tag 形如 v2.2.0" >&2
   exit 2
 }
 blocked() {
@@ -29,15 +33,25 @@ fail() {
   exit 1
 }
 
+rehearse=0
+if [ "${1:-}" = "--rehearse" ]; then
+  rehearse=1
+  shift
+fi
 [ "$#" -eq 2 ] || usage
 tag="$1"
 dir="$2"
-version="${tag#v}"
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # gh 在这条路径上不该向人提问
 export GH_PROMPT_DISABLED=1
 
 # ---- 前提 ----
+if [ "$tag" = latest ]; then
+  # 演练用检出里最近的那个 tag；产物版本要与它对得上，对不上由下面的 D8 拦下
+  tag="$(git describe --tags --abbrev=0 2>/dev/null || true)"
+  [ -n "$tag" ] || blocked "仓库里一个 tag 都没有，选不出演练用的 tag"
+fi
+version="${tag#v}"
 case "$tag" in
   v[0-9]*) ;;
   *) usage ;;
@@ -64,7 +78,16 @@ echo "D4 ok: 校验和与镜像一致"
 
 # ---- Release 说明：annotated tag 的说明；没有可用的说明就退回提交列表 ----
 notes="$(mktemp)"
-trap 'rm -f "$notes"' EXIT
+# 演练建出来的草稿，半路失败也不能留在仓库里
+created=0
+cleanup() {
+  rm -f "$notes"
+  if [ "$rehearse" = 1 ] && [ "$created" = 1 ]; then
+    gh release delete "$tag" --yes >/dev/null 2>&1 ||
+      echo "警告：演练用的草稿没能删掉，请到 Releases 页手动删：${tag}" >&2
+  fi
+}
+trap cleanup EXIT
 if [ "$(git cat-file -t "$tag")" = "tag" ]; then
   # 末尾的空行去掉：tag 的说明自带一个换行，git 列 tag 时再补一个
   git tag -l --format='%(contents)' "$tag" |
@@ -75,8 +98,26 @@ if ! grep -q '[^[:space:]]' "$notes"; then
   git log --oneline ${prev:+$prev..}"$tag" >"$notes"
 fi
 
+exists=0
+if gh release view "$tag" >/dev/null 2>&1; then
+  exists=1
+fi
+
+# ---- 演练：建草稿 → 传资产 → 删草稿 ----
+if [ "$rehearse" = 1 ]; then
+  [ "$exists" = 0 ] || fail D8 "演练不动已有的 Release：${tag} 已经有一个"
+  gh release create "$tag" --verify-tag --draft --title "cc-pets ${version}" --notes-file "$notes" ||
+    fail D8 "建 Release 失败：${tag}"
+  created=1
+  gh release upload "$tag" "$dmg" "$sums" --clobber || fail D8 "演练时资产上传失败：${tag}"
+  gh release delete "$tag" --yes || fail D8 "演练用的草稿没能删掉：${tag}，请到 Releases 页手动删"
+  created=0
+  echo "D8 ok: 演练通过——${tag} 的草稿建过、两个资产都传上去了、草稿已删；没有公开，没有提交配方"
+  exit 0
+fi
+
 # ---- 建（或复用）草稿 → 传资产 → 公开 ----
-if ! gh release view "$tag" >/dev/null 2>&1; then
+if [ "$exists" = 0 ]; then
   gh release create "$tag" --verify-tag --draft --title "cc-pets ${version}" --notes-file "$notes" ||
     fail D8 "建 Release 失败：${tag}"
 fi

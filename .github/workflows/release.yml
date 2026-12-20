@@ -3,6 +3,11 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      rehearse_release:
+        description: "演练发布：release 作业用最近的 tag 建草稿、传资产，然后删掉草稿。不公开、不提交配方"
+        type: boolean
+        default: false
 permissions:
   contents: read
 # 默认的外壳是 bash -e，不带 pipefail：D7 那一步里 check-versions.sh 的失败会被 sed 盖住。
@@ -49,7 +54,8 @@ jobs:
           retention-days: 14
   release:
     needs: build
-    if: github.ref_type == 'tag'
+    # 推 tag，或手动触发时勾了演练
+    if: github.ref_type == 'tag' || inputs.rehearse_release
     runs-on: macos-15
     permissions:
       contents: write
@@ -67,6 +73,8 @@ jobs:
       - name: 发布并更新配方
         env:
           GH_TOKEN: ${{ github.token }}
-        run: scripts/publish-release.sh "$GITHUB_REF_NAME" "$RUNNER_TEMP/out"
+        run: scripts/publish-release.sh ${{ inputs.rehearse_release && '--rehearse latest' || github.ref_name }} "$RUNNER_TEMP/out"
+      # 演练不公开 Release，没有下载地址可查
       - name: 下载地址可达
+        if: github.ref_type == 'tag'
         run: curl -fsIL --retry 5 --retry-delay 2 --retry-all-errors -o /dev/null "https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/cc-pets_${GITHUB_REF_NAME#v}_aarch64.dmg"

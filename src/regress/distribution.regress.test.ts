@@ -725,6 +725,10 @@ describe("publish-release.sh", () => {
         '    if [ "$FAIL_STEP" = edit ]; then echo "edit failed" >&2; exit 1; fi',
         '    rm -f "$STUB_STATE/draft"',
         "    ;;",
+        "  delete)",
+        '    if [ "$FAIL_STEP" = delete ]; then echo "delete failed" >&2; exit 1; fi',
+        '    rm -f "$STUB_STATE/draft" "$STUB_STATE/exists"',
+        "    ;;",
         '  *) echo "stub gh: 不认识的 gh release $act" >&2; exit 2 ;;',
         "esac",
         "exit 0",
@@ -789,8 +793,9 @@ describe("publish-release.sh", () => {
     tag: string,
     stub: { dir: string; log: string; state: string },
     failStep = "",
+    rehearse = false,
   ): Promise<ShellResult> {
-    return runScript("publish-release.sh", [tag, artifacts], {
+    return runScript("publish-release.sh", [...(rehearse ? ["--rehearse"] : []), tag, artifacts], {
       cwd: repo,
       env: {
         PATH: `${stub.dir}:${shellPath()}`,
@@ -915,6 +920,47 @@ describe("publish-release.sh", () => {
     expect((await remoteGit(remote, ["rev-parse", "main"])).stdout).toBe(before);
     expect((await ghCalls(stub.log)).filter((c) => c.startsWith("release create"))).toHaveLength(1);
   }, 60_000);
+
+  // 演练：在 runner 上把发布作业走一遍（建草稿、传资产），不留任何痕迹
+  it("D8: a rehearsal uploads to a draft, removes it, and commits nothing", async () => {
+    const { dir: repo, remote } = await makeRepo("rehearse", "v2.2.0");
+    const dir = await makeArtifacts("rehearse");
+    const stub = await stubGh("rehearse");
+    const before = (await remoteGit(remote, ["rev-parse", "main"])).stdout;
+    const r = await publish(repo, dir, "latest", stub, "", true);
+    expect(r.code, show(r)).toBe(0);
+    expect(lastLine(r.stdout)).toMatch(/^D8 ok/);
+    const calls = await ghCalls(stub.log);
+    expect(calls[0]).toBe("release view v2.2.0");
+    expect(calls[1]).toMatch(/^release create v2\.2\.0 /);
+    expect(calls[1]).toContain("--draft");
+    expect(calls[2]).toMatch(/^release upload v2\.2\.0 /);
+    expect(calls[3]).toBe("release delete v2.2.0 --yes");
+    expect(calls).toHaveLength(4);
+    expect(await exists(pathJoin(stub.state, "exists")), "演练完不该留着草稿").toBe(false);
+    expect((await remoteGit(remote, ["rev-parse", "main"])).stdout).toBe(before);
+    expect(await exists(pathJoin(repo, "Casks")), "演练不该生成配方").toBe(false);
+  }, 60_000);
+
+  it("D8: a rehearsal never touches an existing release", async () => {
+    // 这个 tag 已经有 Release（比如上一个版本已发布）：演练时的覆盖上传会动到已公开的资产
+    const { dir: repo } = await makeRepo("rehearse-taken", "v2.2.0");
+    const stub = await stubGh("rehearse-taken");
+    writeFile(pathJoin(stub.state, "exists"), "");
+    const r = await publish(repo, await makeArtifacts("rehearse-taken"), "v2.2.0", stub, "", true);
+    expect(r.code, show(r)).toBe(1);
+    expect(lastLine(r.stdout)).toMatch(/^FAILED D8/);
+    expect(await ghCalls(stub.log)).toEqual(["release view v2.2.0"]);
+  }, 60_000);
+
+  it("D8: a rehearsal that fails part-way still removes its draft", async () => {
+    const { dir: repo } = await makeRepo("rehearse-fails", "v2.2.0");
+    const stub = await stubGh("rehearse-fails");
+    const r = await publish(repo, await makeArtifacts("rehearse-fails"), "v2.2.0", stub, "upload", true);
+    expect(r.code, show(r)).toBe(1);
+    expect(await ghCalls(stub.log)).toContain("release delete v2.2.0 --yes");
+    expect(await exists(pathJoin(stub.state, "exists"))).toBe(false);
+  }, 60_000);
 });
 
 describe("workflows", () => {
@@ -940,6 +986,16 @@ describe("workflows", () => {
     const job = workflow("release.yml").split(/\n  release:\n/)[1] ?? "";
     expect(job, "发布逻辑写在钉得到脚本里，不内联在工作流里").not.toMatch(/run: \|/);
     expect(job).toMatch(/run: scripts\/publish-release\.sh /);
+  });
+
+  it("the release job can be rehearsed by hand without publishing anything", () => {
+    const text = workflow("release.yml");
+    expect(text).toMatch(/workflow_dispatch:\n\s+inputs:\n\s+rehearse_release:/);
+    const job = text.split(/\n  release:\n/)[1] ?? "";
+    expect(job).toMatch(/if: github\.ref_type == 'tag' \|\| inputs\.rehearse_release/);
+    expect(job).toContain("--rehearse latest");
+    // 演练不公开 Release，下载地址那一步不能跟着跑
+    expect(job).toMatch(/if: github\.ref_type == 'tag'\n\s+run: curl /);
   });
 });
 

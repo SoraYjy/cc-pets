@@ -185,12 +185,12 @@ R3 的依据：贴边那一轮，牌堆平移的 3 枚金测全绿，界面却�
 | 工作流外壳的钉（同文件的 `workflows` 组） | 两条工作流的 `run:` 带 pipefail；`release` 作业的产物目录在工作区之外；发布逻辑不内联在工作流里 | 已有，4 项 |
 | CI `check` 作业 | 构建、全量测试、cargo 测试、shellcheck | 已有；2026-12-19 在 runner 上通过 |
 | CI `Release` 的 `build` 作业 | CI 出的真实产物过 D1–D5 | 已有；2026-12-19 手动触发实跑通过（产物下载后再过一遍本机自检，D1–D4 一致）。手动触发可单独演练，不打 tag |
-| CI `Release` 的 `release` 作业 | 取产物、检出 main、调 `scripts/publish-release.sh` | 脚本逻辑已有钉（假的 gh、本地的 git 远端）；作业本身在 runner 上的实跑待首个 tag |
+| CI `Release` 的 `release` 作业 | 取产物、检出 main、调 `scripts/publish-release.sh` | 脚本逻辑已有钉（假的 gh、本地的 git 远端）；作业外壳由演练模式（`--rehearse`）在 runner 上走到传资产为止，公开与配方提交待首个 tag |
 | 人工 | 干净机器上的三种安装（dmg、Homebrew、脚本） | `docs/DEV.md` 清单 28–30 |
 
 规则：
 
-1. 推送 `v*` tag 即发布。tag 之前必须先手动触发一次 `Release` 并装机验收，同一个提交再打 tag。
+1. 推送 `v*` tag 即发布。tag 之前必须先手动触发一次 `Release`（带演练，把发布作业走到传资产为止）并装机验收，同一个提交再打 tag。
 2. 产物先过 D1–D5 才上传。自检不过，作业红，没有产物上传。
 3. CI 与本机跑同一份打包脚本（`scripts/build-release.sh`），不维护两套出包逻辑。
 4. 一键构建脚本不改任何用户级文件：shell 启动文件、`~/.gitconfig`、用户级 cargo 与 npm 配置。
@@ -202,6 +202,6 @@ R3 的依据：贴边那一轮，牌堆平移的 3 枚金测全绿，界面却�
 
 尚未验证的事项：
 
-- `release` 作业在 runner 上的实跑没有演练过，要等第一个 tag。它调用的 `scripts/publish-release.sh` 每一步都有钉（D8），钉不到的是作业外壳：令牌权限、`actions/checkout` 与 `download-artifact` 的衔接。
+- `release` 作业里「公开 Release」「配方提交回 main」两步只有真推 tag 才会跑，要等第一个 tag；此前的每一步（令牌权限、两个 action 的衔接、建草稿、传资产）由演练模式覆盖。
 - 干净机器（没有命令行工具、没有 Rust）上跑 `scripts/install.sh` 没有实测。
 - Homebrew 实装没有实测，要等 Release 资产存在。
