@@ -56,6 +56,8 @@ done
 
 # shellcheck source=lib/hdiutil.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/hdiutil.sh"
+# 重试之前先放掉这个镜像的残留挂载（见 lib 顶部）
+stale_image="$dmg"
 
 # ---- D1：镜像完整 ----
 # 失败时把 hdiutil 的原话带上：吞掉报错就无从查起

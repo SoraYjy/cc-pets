@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { RegressBlockedError } from "./fixture";
 import {
@@ -29,6 +29,10 @@ interface BundleOpts {
   scriptBody?: string;
   /** false 时不打 dmg，返回空串（冒烟的钉只需要 .app；打一次 dmg 要四五秒） */
   dmg?: boolean;
+  /** 镜像打出来之后、夹具收尾之前跑一段：用来造出「子系统还挂着镜像」的状态 */
+  afterCreate?: (dmg: string) => Promise<void>;
+  /** 打完之后等系统放掉镜像的秒数，默认 20（钉把它调短） */
+  settleSeconds?: number;
 }
 
 // 自造假包：签名状态与真实产物同级（链接器签名的 Mach-O），版本 9.9.9。
@@ -63,22 +67,33 @@ async function makeBundle(dir: string, opts: BundleOpts): Promise<string> {
   }
   if (opts.dmg === false) return "";
   const dmg = pathJoin(dir, "cc-pets_9.9.9_aarch64.dmg");
-  const created = await run("/usr/bin/hdiutil", [
-    "create",
-    "-volname",
-    "cc-pets",
-    "-srcfolder",
-    pathJoin(dir, "stage"),
-    "-ov",
-    "-format",
-    "UDZO",
-    "-quiet",
-    dmg,
-  ]);
-  // 夹具本身是前提：镜像没打出来不是产品失败，判阻塞
+  // 经仓库里的 hdiutil 小库来打，打完等子系统把它放掉：runner 上实测，hdiutil create 退出 0
+  // 之后镜像偶尔还挂在系统里，不先放掉，下一步的校验会一直撞上 Resource temporarily unavailable
+  const created = await run(
+    "bash",
+    [
+      "-c",
+      'source scripts/lib/hdiutil.sh; stale_image="$2"; hdiutil_retry hdiutil create -volname cc-pets -srcfolder "$1" -ov -format UDZO -quiet "$2"',
+      "fixture",
+      pathJoin(dir, "stage"),
+      dmg,
+    ],
+    { cwd: repoRoot(), timeoutMs: 120_000 },
+  );
+  if (created.code === 0) {
+    if (opts.afterCreate) await opts.afterCreate(dmg);
+    const settled = await run(
+      "bash",
+      ["-c", 'source scripts/lib/hdiutil.sh; settle_image "$1" "$2"', "fixture", dmg, String(opts.settleSeconds ?? 20)],
+      { cwd: repoRoot(), timeoutMs: 60_000 },
+    );
+    if (settled.code !== 0) created.code = settled.code;
+  }
+  // 夹具本身是前提：镜像没打出来、或者打出来却没被放掉，都不是产品失败，判阻塞
   if (created.code !== 0) {
+    const info = await run("/usr/bin/hdiutil", ["info"]);
     throw new RegressBlockedError(
-      `假包镜像没打出来（hdiutil create 退出 ${created.code}）：${created.stderr.trim()}`,
+      `假包镜像没打出来，或者打出来后磁盘映像子系统没放掉它（退出 ${created.code}）：${created.stderr.trim()}\n--- 此刻 hdiutil info ---\n${info.stdout.trim()}`,
     );
   }
   return dmg;
@@ -182,6 +197,27 @@ beforeAll(async () => {
 afterAll(() => {
   if (tmp) removeDir(tmp);
 });
+
+// 一枚镜像现在挂没挂在系统上（只看 image-path 那一行）
+const attachedTo = async (dmg: string): Promise<boolean> =>
+  (await run("/usr/bin/hdiutil", ["info"])).stdout
+    .split("\n")
+    .some((l) => l.startsWith("image-path") && l.includes(dmg));
+
+// 每枚钉跑完，临时目录下的镜像都不该还挂在系统上：留着会让后面的 hdiutil 调用连锁失败
+// （runner 上实测）。发现残留先替它卸掉，再判这枚钉失败
+afterEach(async () => {
+  if (!tmp) return;
+  const mine = (await run("/usr/bin/hdiutil", ["info"])).stdout
+    .split("\n")
+    .filter((l) => l.startsWith("image-path") && l.includes(tmp))
+    .map((l) => l.slice(l.indexOf(": ") + 2));
+  if (mine.length === 0) return;
+  for (const image of mine) {
+    await run("bash", ["-c", 'source scripts/lib/hdiutil.sh; detach_image "$1"', "fixture", image], { cwd: repoRoot() });
+  }
+  throw new Error(`这枚钉跑完还挂着 ${mine.length} 个测试用镜像，没卸干净（已替它卸掉）：\n${mine.join("\n")}`);
+}, 30_000);
 
 describe("check-node-version.sh", () => {
   it.each(["20.19.0", "22.12.0", "24.0.0", "26.1.0", "v24.15.0"])("accepts %s", async (v) => {
@@ -461,12 +497,15 @@ describe("install.sh --check", () => {
 
   // 每枚钉都断言脚本走到了最后的汇总行：只看中途的输出行，脚本在后面崩掉也发现不了
   // （实跑时就漏过一次——取 rustc 版本那一行括号写错，走到 Rust 检查才崩）。
+  // 缺 Node 时脚本不会停，后面的网络探测照跑：用假的 curl，钉在哪种网络下都一样快
+  // （真 curl 在 runner 上慢过 5 秒，这枚钉超时红过一次）
   it("reports a missing Node and fails", async () => {
-    const r = await runScript("install.sh", ["--check"], { env: { PATH: BARE } });
+    const net = await stubCurl("bare", "http");
+    const r = await runScript("install.sh", ["--check"], { env: { PATH: `${net}:${BARE}` } });
     expect(r.code).toBe(1);
     expect(output(r)).toContain("Node");
     expect(lastLine(output(r))).toMatch(/^检查未通过/);
-  });
+  }, 60_000);
 
   it("switches rustup to rsproxy when the official distribution is unreachable", async () => {
     const stub = await stubCurl("official-down", "static.rust-lang.org");
@@ -548,6 +587,27 @@ describe("verify-bundle.sh when hdiutil is briefly busy", () => {
     expect(await calls(stub.log, "detach")).toBe(3);
     const info = await run("/usr/bin/hdiutil", ["info"]);
     expect(info.stdout, "脚本退出后镜像仍然挂着").not.toContain(goodDmg);
+  }, 60_000);
+
+  it("D1: releases an image the service still holds before trying again", async () => {
+    const stub = await stubHdiutil(
+      "verify-held",
+      "verify",
+      1,
+      "hdiutil: verify failed - Resource temporarily unavailable",
+    );
+    // runner 上实测的状态：镜像挂着，却没有装载任何卷
+    expect((await run("/usr/bin/hdiutil", ["attach", "-nomount", "-quiet", goodDmg])).code).toBe(0);
+    expect(await attachedTo(goodDmg)).toBe(true);
+    const r = await runScript("verify-bundle.sh", [goodDmg, "9.9.9"], {
+      env: { PATH: `${stub.dir}:${shellPath()}`, ...stub.env },
+    });
+    await expectExit(r, 0, "D3", goodDmg);
+    const order = (await run("/bin/cat", [stub.log])).stdout.trim().split("\n");
+    // 第一次校验失败之后、第二次之前，得先把残留卸掉
+    const second = order.indexOf("verify", order.indexOf("verify") + 1);
+    expect(order.slice(0, second)).toContain("detach");
+    expect(await attachedTo(goodDmg)).toBe(false);
   }, 60_000);
 
   it("gives up after a bounded number of attempts", async () => {
@@ -881,4 +941,70 @@ describe("workflows", () => {
     expect(job, "发布逻辑写在钉得到脚本里，不内联在工作流里").not.toMatch(/run: \|/);
     expect(job).toMatch(/run: scripts\/publish-release\.sh /);
   });
+});
+
+describe("hdiutil.sh settling images", () => {
+  // 跑小库里的一个函数
+  const lib = (script: string, ...args: string[]): Promise<ShellResult> =>
+    run("bash", ["-c", `source scripts/lib/hdiutil.sh; ${script}`, "cc-pets", ...args], {
+      cwd: repoRoot(),
+      timeoutMs: 60_000,
+    });
+
+  it("releases an image the disk image service still holds after create", async () => {
+    // runner 上实测（2026-12-20）：hdiutil create 退出 0，镜像却还挂在系统里、没有装载任何卷，
+    // 之后的校验连试 6 次都是 Resource temporarily unavailable。用 attach -nomount 造出同样的状态
+    expect((await run("/usr/bin/hdiutil", ["attach", "-nomount", "-quiet", goodDmg])).code).toBe(0);
+    expect(await attachedTo(goodDmg)).toBe(true);
+    const r = await lib('stale_image="$1"; settle_image "$1" 10', goodDmg);
+    expect(r.code, `退出码不对\n${r.stdout}\n${r.stderr}`).toBe(0);
+    expect(await attachedTo(goodDmg)).toBe(false);
+  }, 60_000);
+
+  it("never detaches an image that has a volume mounted: that mount is somebody's", async () => {
+    const mnt = pathJoin(tmp, "somebody-mounted");
+    await run("/bin/mkdir", ["-p", mnt]);
+    expect(
+      (await run("/usr/bin/hdiutil", ["attach", "-quiet", "-readonly", "-mountpoint", mnt, goodDmg])).code,
+    ).toBe(0);
+    try {
+      const r = await lib('stale_image="$1"; settle_image "$1" 1', goodDmg);
+      expect(r.code, `不该当成残留\n${r.stdout}\n${r.stderr}`).toBe(1);
+      expect(await attachedTo(goodDmg)).toBe(true);
+    } finally {
+      await run("/usr/bin/hdiutil", ["detach", "-quiet", mnt]);
+    }
+  }, 60_000);
+
+  it("the fixture itself releases a fresh image the service still holds", async () => {
+    let hooked = false;
+    const dmg = await makeBundle(pathJoin(tmp, "held"), {
+      executable: "script",
+      afterCreate: async (d) => {
+        hooked = true;
+        expect((await run("/usr/bin/hdiutil", ["attach", "-nomount", "-quiet", d])).code).toBe(0);
+      },
+    });
+    expect(hooked, "钩子没被调用，这枚钉什么都没验").toBe(true);
+    expect(await attachedTo(dmg)).toBe(false);
+  }, 60_000);
+
+  it("the fixture is BLOCKED when the service will not let go of the image", async () => {
+    // 等不到就得判阻塞：带着一个没收掉的镜像去跑后面的钉，红的是产品脚本，冤
+    const mnt = pathJoin(tmp, "held-mounted");
+    await run("/bin/mkdir", ["-p", mnt]);
+    await expect(
+      makeBundle(pathJoin(tmp, "held-blocked"), {
+        executable: "script",
+        settleSeconds: 1,
+        afterCreate: async (d) => {
+          expect(
+            (await run("/usr/bin/hdiutil", ["attach", "-quiet", "-readonly", "-mountpoint", mnt, d])).code,
+          ).toBe(0);
+        },
+      }),
+    ).rejects.toThrow(/没放掉它/);
+    await run("/usr/bin/hdiutil", ["detach", "-quiet", mnt]);
+    expect(await attachedTo(pathJoin(tmp, "held-blocked", "cc-pets_9.9.9_aarch64.dmg"))).toBe(false);
+  }, 60_000);
 });

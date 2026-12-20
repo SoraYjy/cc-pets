@@ -195,7 +195,7 @@ R3 的依据：贴边那一轮，牌堆平移的 3 枚金测全绿，界面却�
 3. CI 与本机跑同一份打包脚本（`scripts/build-release.sh`），不维护两套出包逻辑。
 4. 一键构建脚本不改任何用户级文件：shell 启动文件、`~/.gitconfig`、用户级 cargo 与 npm 配置。
 5. 改 `.github/workflows/` 下的文件后，推送前跑 actionlint。工作流文件写错时整条工作流起不来，CI 自己查不到自己。
-6. `hdiutil` 只对两类瞬时报错重试（`Resource temporarily unavailable`、`Resource busy`，有界退避，最多 6 次），其它报错立刻判失败。卸载失败必须报出来，不得留下一个挂着的镜像。
+6. `hdiutil` 只对两类瞬时报错重试（`Resource temporarily unavailable`、`Resource busy`，有界退避，最多 6 次），其它报错立刻判失败。卸载失败必须报出来，不得留下一个挂着的镜像。镜像挂着却没有装载任何卷的（`hdiutil create` 之后偶发）算残留，重试之前先卸掉；有卷装载着的挂载不碰。
 7. 发布逻辑写在 `scripts/publish-release.sh` 里，钉得住；工作流只负责触发、取产物、调脚本，不内联多行 shell。
 8. 工作流的 `run:` 显式用 `shell: bash`（GitHub 默认的外壳不带 pipefail，管道里前一段的失败会被后一段盖住）。CI 的产物放在工作区之外（`$RUNNER_TEMP`）：`actions/checkout` 进到一个没有 `.git` 的目录时，会先删光里面的东西。
 9. 安装是替换，不是合并：先拷到旁边、核对无误再换上，任何一步失败，原来装的那份原封不动。

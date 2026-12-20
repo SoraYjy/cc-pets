@@ -57,6 +57,7 @@ trap on_exit EXIT
 case "$app" in
   *.dmg)
     [ -f "$app" ] || blocked "找不到 $app"
+    stale_image="$app"
     mount_dmg "$app" || blocked "镜像挂载失败：${hdiutil_err}"
     mounted_here=1
     app="$mount_point/cc-pets.app"

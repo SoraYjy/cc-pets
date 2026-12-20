@@ -40,6 +40,7 @@ gh workflow run release.yml --ref main             # 只演练出包，不发布
 
 - 工作流文件写错（例：工作流级 `env` 里用了 `runner` 上下文）→ 整条工作流起不来，只留一条没有作业的失败记录，CI 查不到自己。推送前跑 actionlint
 - runner 上 `hdiutil` 偶发 `Resource temporarily unavailable`（verify、attach）与 `Resource busy`（刚挂上就卸载）→ `scripts/lib/hdiutil.sh` 只对这两类报错做有界重试（每次重试在标准错误上留一行痕），别的报错立刻失败
+- `hdiutil create` 退出 0 之后，镜像偶尔还挂在系统里（没有装载任何卷），之后对它的校验一直报 temporarily unavailable → 重试之前先卸掉这种残留；夹具打完镜像要等系统放掉（`settle_image`）。有卷装载着的挂载不碰
 - 吞掉卸载失败 → 留下一个挂着的镜像，后面的用例连锁失败。卸不掉必须报出来
 - 吞掉工具的 stderr → 失败日志只剩一句「校验不通过」，无从查起。失败信息要带上工具的原话
 - 刚杀掉子进程就写它的 stdin → `EPIPE` 没人接 → 测试全过、整轮仍红。写入端也要监听错误
