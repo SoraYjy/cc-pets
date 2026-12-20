@@ -3,7 +3,7 @@
 # 只有 CI 的 release 作业调用。每一步都钉在 src/regress/distribution.regress.test.ts 里
 # （假的 gh、本地的 git 远端）；作业外壳用 --rehearse 在 runner 上走一遍。
 #
-# 用法：publish-release.sh [--rehearse] <tag | latest> <产物目录>
+# 用法：publish-release.sh [--rehearse] <tag | next> <产物目录>
 #   在 main 的检出里运行：tag 要在本地，origin 指向要发布的仓库。
 # 环境：GH_TOKEN    gh 的登录令牌（CI 里给的是 GITHUB_TOKEN）
 # 退出：0 已发布（演练：已走通）；1 失败（标准输出末行 FAILED D<n>: 原因）；
@@ -14,14 +14,15 @@
 #   - 资产传完才公开：先建草稿，资产上传成功后再发布。失败时外面看不到没传完的版本。
 #   - 重跑不重复建：Release 已存在就只覆盖上传资产；配方内容没变就不提交。
 #
-# --rehearse：走一遍发布作业而不发布。用最近的 tag（latest）建草稿、传两个资产，然后把草稿删掉；
-# 不公开、不提交配方，半路失败也不留草稿。这个 tag 已经有 Release 时拒绝演练——覆盖上传会动到
-# 已公开的资产。所以演练只在「版本号已经推进、tag 还没打」的那段时间里做得通。
+# --rehearse：走一遍发布作业而不发布。tag 写 next：按产物里的版本号定 tag 名，建一个草稿、
+# 传两个资产，然后把草稿删掉。不公开、不提交配方，半路失败也不留草稿。tag 不需要已经存在，
+# 所以版本号改好之后、tag 推上去之前演练得了——那正是要用它的时候。这个 tag 已经有 Release 时
+# 拒绝演练：覆盖上传会动到已公开的资产。
 
 set -euo pipefail
 
 usage() {
-  echo "用法：$0 [--rehearse] <tag | latest> <产物目录>，tag 形如 v2.2.0" >&2
+  echo "用法：$0 [--rehearse] <tag | next> <产物目录>，tag 形如 v2.2.0" >&2
   exit 2
 }
 blocked() {
@@ -46,10 +47,14 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export GH_PROMPT_DISABLED=1
 
 # ---- 前提 ----
-if [ "$tag" = latest ]; then
-  # 演练用检出里最近的那个 tag；产物版本要与它对得上，对不上由下面的 D8 拦下
-  tag="$(git describe --tags --abbrev=0 2>/dev/null || true)"
-  [ -n "$tag" ] || blocked "仓库里一个 tag 都没有，选不出演练用的 tag"
+if [ "$tag" = next ]; then
+  # 演练专用：tag 名按产物里的版本号定
+  [ "$rehearse" = 1 ] || usage
+  for dmg in "$dir"/cc-pets_*_aarch64.dmg; do
+    [ -f "$dmg" ] || fail D8 "产物目录里没有 dmg：$dir"
+    tag="v${dmg##*/cc-pets_}"
+    tag="${tag%_aarch64.dmg}"
+  done
 fi
 version="${tag#v}"
 case "$tag" in
@@ -61,8 +66,12 @@ version_re='^[0-9]+\.[0-9]+\.[0-9]+([-._0-9A-Za-z]*)$'
 [[ "$version" =~ $version_re ]] || usage
 [ -n "${GH_TOKEN:-}" ] || blocked "GH_TOKEN 没有设置，gh 认不了证"
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || blocked "不在 git 检出里，没法提交配方"
-git rev-parse --verify --quiet "refs/tags/$tag" >/dev/null 2>&1 ||
+tag_is_here=0
+if git rev-parse --verify --quiet "refs/tags/$tag" >/dev/null 2>&1; then
+  tag_is_here=1
+elif [ "$rehearse" != 1 ]; then
   blocked "本地没有 tag ${tag}（检出时要带上 tag）"
+fi
 
 # ---- D8：产物齐备才动手 ----
 dmg="$dir/cc-pets_${version}_aarch64.dmg"
@@ -88,14 +97,20 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
-if [ "$(git cat-file -t "$tag")" = "tag" ]; then
+if [ "$tag_is_here" = 1 ] && [ "$(git cat-file -t "$tag")" = "tag" ]; then
   # 末尾的空行去掉：tag 的说明自带一个换行，git 列 tag 时再补一个
   git tag -l --format='%(contents)' "$tag" |
     awk 'NF { last = NR } { line[NR] = $0 } END { for (i = 1; i <= last; i++) print line[i] }' >"$notes"
 fi
 if ! grep -q '[^[:space:]]' "$notes"; then
-  prev="$(git describe --tags --abbrev=0 "${tag}^" 2>/dev/null || true)"
-  git log --oneline ${prev:+$prev..}"$tag" >"$notes"
+  if [ "$tag_is_here" = 1 ]; then
+    prev="$(git describe --tags --abbrev=0 "${tag}^" 2>/dev/null || true)"
+    git log --oneline ${prev:+$prev..}"$tag" >"$notes"
+  else
+    # tag 还没打（演练）：上一个 tag 之后，到当前检出为止
+    prev="$(git describe --tags --abbrev=0 2>/dev/null || true)"
+    git log --oneline ${prev:+$prev..}HEAD >"$notes"
+  fi
 fi
 
 exists=0
@@ -106,7 +121,8 @@ fi
 # ---- 演练：建草稿 → 传资产 → 删草稿 ----
 if [ "$rehearse" = 1 ]; then
   [ "$exists" = 0 ] || fail D8 "演练不动已有的 Release：${tag} 已经有一个"
-  gh release create "$tag" --verify-tag --draft --title "cc-pets ${version}" --notes-file "$notes" ||
+  # 草稿不要求 tag 已经存在：tag 要等真发布时才打
+  gh release create "$tag" --draft --title "cc-pets ${version}（演练）" --notes-file "$notes" ||
     fail D8 "建 Release 失败：${tag}"
   created=1
   gh release upload "$tag" "$dmg" "$sums" --clobber || fail D8 "演练时资产上传失败：${tag}"

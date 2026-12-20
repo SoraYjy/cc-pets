@@ -754,6 +754,7 @@ describe("publish-release.sh", () => {
     name: string,
     tag: string,
     annotated = true,
+    tagged = true,
   ): Promise<{ dir: string; remote: string }> {
     const dir = pathJoin(tmp, `repo-${name}`);
     const remote = pathJoin(tmp, `remote-${name}.git`);
@@ -767,8 +768,10 @@ describe("publish-release.sh", () => {
     await git([...tester, "commit", "-q", "-m", "feat: one"]);
     await git(["remote", "add", "origin", remote]);
     await git(["push", "-q", "-u", "origin", "main"]);
-    await git(annotated ? [...tester, "tag", "-a", tag, "-m", "Release 说明：第一条"] : ["tag", tag]);
-    await git(["push", "-q", "origin", tag]);
+    if (tagged) {
+      await git(annotated ? [...tester, "tag", "-a", tag, "-m", "Release 说明：第一条"] : ["tag", tag]);
+      await git(["push", "-q", "origin", tag]);
+    }
     return { dir, remote };
   }
   const remoteGit = (remote: string, args: string[]): Promise<ShellResult> =>
@@ -921,13 +924,14 @@ describe("publish-release.sh", () => {
     expect((await ghCalls(stub.log)).filter((c) => c.startsWith("release create"))).toHaveLength(1);
   }, 60_000);
 
-  // 演练：在 runner 上把发布作业走一遍（建草稿、传资产），不留任何痕迹
+  // 演练：在 runner 上把发布作业走一遍（建草稿、传资产），不留任何痕迹。
+  // tag 写 next：按产物里的版本号定，所以版本号改好之后、tag 推上去之前也演练得了——那正是要用它的时候
   it("D8: a rehearsal uploads to a draft, removes it, and commits nothing", async () => {
     const { dir: repo, remote } = await makeRepo("rehearse", "v2.2.0");
     const dir = await makeArtifacts("rehearse");
     const stub = await stubGh("rehearse");
     const before = (await remoteGit(remote, ["rev-parse", "main"])).stdout;
-    const r = await publish(repo, dir, "latest", stub, "", true);
+    const r = await publish(repo, dir, "next", stub, "", true);
     expect(r.code, show(r)).toBe(0);
     expect(lastLine(r.stdout)).toMatch(/^D8 ok/);
     const calls = await ghCalls(stub.log);
@@ -940,6 +944,37 @@ describe("publish-release.sh", () => {
     expect(await exists(pathJoin(stub.state, "exists")), "演练完不该留着草稿").toBe(false);
     expect((await remoteGit(remote, ["rev-parse", "main"])).stdout).toBe(before);
     expect(await exists(pathJoin(repo, "Casks")), "演练不该生成配方").toBe(false);
+  }, 60_000);
+
+  it("D8: a rehearsal works before the tag exists, which is when it is needed", async () => {
+    const { dir: repo } = await makeRepo("rehearse-untagged", "v2.2.0", true, false);
+    const stub = await stubGh("rehearse-untagged");
+    const r = await publish(repo, await makeArtifacts("rehearse-untagged"), "next", stub, "", true);
+    expect(r.code, show(r)).toBe(0);
+    const create = (await ghCalls(stub.log)).find((c) => c.startsWith("release create"));
+    // tag 还不存在，草稿不能要求它存在；tag 要等真发布时才打
+    expect(create).toBeDefined();
+    expect(create).not.toContain("--verify-tag");
+    // 说明退回提交列表：上一个 tag 之后到当前检出为止
+    expect(readFile(pathJoin(stub.state, "notes")).trimEnd().split("\n").pop()).toMatch(/ feat: one$/);
+    expect(await exists(pathJoin(stub.state, "exists"))).toBe(false);
+  }, 60_000);
+
+  it("next is only a rehearsal tag", async () => {
+    const { dir: repo } = await makeRepo("next-without-rehearse", "v2.2.0");
+    const stub = await stubGh("next-without-rehearse");
+    const r = await publish(repo, await makeArtifacts("next-without-rehearse"), "next", stub);
+    expect(r.code, show(r)).toBe(2);
+    expect(await ghCalls(stub.log)).toEqual([]);
+  }, 60_000);
+
+  it("publishing needs the tag to exist locally: it is what names the Release", async () => {
+    const { dir: repo } = await makeRepo("no-tag", "v2.2.0", true, false);
+    const stub = await stubGh("no-tag");
+    const r = await publish(repo, await makeArtifacts("no-tag"), "v2.2.0", stub);
+    expect(r.code, show(r)).toBe(2);
+    expect(lastLine(r.stdout)).toMatch(/^BLOCKED/);
+    expect(await ghCalls(stub.log)).toEqual([]);
   }, 60_000);
 
   it("D8: a rehearsal never touches an existing release", async () => {
@@ -993,7 +1028,7 @@ describe("workflows", () => {
     expect(text).toMatch(/workflow_dispatch:\n\s+inputs:\n\s+rehearse_release:/);
     const job = text.split(/\n  release:\n/)[1] ?? "";
     expect(job).toMatch(/if: github\.ref_type == 'tag' \|\| inputs\.rehearse_release/);
-    expect(job).toContain("--rehearse latest");
+    expect(job).toContain("--rehearse next");
     // 演练不公开 Release，下载地址那一步不能跟着跑
     expect(job).toMatch(/if: github\.ref_type == 'tag'\n\s+run: curl /);
   });

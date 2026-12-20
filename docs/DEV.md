@@ -38,7 +38,7 @@ L2 的运行条件：需要 Swift 工具链（Xcode Command Line Tools）。窗�
 | `scripts/smoke-launch.sh <cc-pets.app \| 产物.dmg>` | 启动冒烟 D5，只在干净机器上有意义（CI 用）；前提不成立时末行 `BLOCKED:` |
 | `scripts/check-versions.sh [<仓库根>] [<tag>]` | 版本一致性 D7；首行输出 `version <版本>` |
 | `scripts/update-cask.sh <版本> <sha256> [<输出文件>]` | 生成 Homebrew 配方 `Casks/cc-pets.rb` |
-| `scripts/publish-release.sh [--rehearse] <tag \| latest> <产物目录>` | 发布作业的全部动作（D8）：产物齐备才动手，先建草稿、资产传完才公开，再把配方提交回 main。重跑安全。`--rehearse` 只走到传资产，然后把草稿删掉 |
+| `scripts/publish-release.sh [--rehearse] <tag \| next> <产物目录>` | 发布作业的全部动作（D8）：产物齐备才动手，先建草稿、资产传完才公开，再把配方提交回 main。重跑安全。`--rehearse` 只走到传资产，然后把草稿删掉 |
 | `scripts/install.sh [--yes] [--no-install] [--check]` | 一键构建：检查并引导装齐依赖，再出包，可选装入「应用程序」；`--check` 只报告，不改任何文件 |
 | `scripts/install-app.sh <cc-pets.app> <目标目录>` | 把打好的包装进目标目录，替换而不是合并；`install.sh` 的最后一步 |
 
@@ -73,7 +73,7 @@ gh run rerun <运行号>                            # 重跑
 
 只想演练出包、不发布：`gh workflow run release.yml --ref main`（或在 Actions 页点 Run workflow）。它只跑 `build` 作业。
 
-连发布作业一起演练：加 `-f rehearse_release=true`。`release` 作业用最近的 tag 建草稿、把两个资产传上去，然后把草稿删掉——不公开、不提交配方，半路失败也不留草稿。它只在「版本号已经推进、tag 还没打」的那段时间里做得通：最近的 tag 已经有 Release 时脚本拒绝演练，因为覆盖上传会动到已公开的资产。
+连发布作业一起演练：加 `-f rehearse_release=true`。`release` 作业按产物里的版本号定 tag 名，建一个草稿、把两个资产传上去，然后把草稿删掉——不公开、不提交配方，半路失败也不留草稿。草稿不要求 tag 已经存在，所以版本号改好之后、tag 推上去之前演练得了。这个 tag 已经有 Release 时脚本拒绝演练，因为覆盖上传会动到已公开的资产。
 
 改 `.github/workflows/` 下的文件后，推送前跑 actionlint。工作流文件写错时整条工作流起不来，只留下一条没有作业的失败记录，CI 自己查不到自己。工作流级的 `env` 里不能用 `runner` 上下文，要用 runner 的临时目录就在步骤里写 `$RUNNER_TEMP`。
 

@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       rehearse_release:
-        description: "演练发布：release 作业用最近的 tag 建草稿、传资产，然后删掉草稿。不公开、不提交配方"
+        description: "演练发布：release 作业按产物的版本号建草稿、传资产，然后删掉草稿。不公开、不提交配方"
         type: boolean
         default: false
 permissions:
@@ -73,7 +73,7 @@ jobs:
       - name: 发布并更新配方
         env:
           GH_TOKEN: ${{ github.token }}
-        run: scripts/publish-release.sh ${{ inputs.rehearse_release && '--rehearse latest' || github.ref_name }} "$RUNNER_TEMP/out"
+        run: scripts/publish-release.sh ${{ inputs.rehearse_release && '--rehearse next' || github.ref_name }} "$RUNNER_TEMP/out"
       # 演练不公开 Release，没有下载地址可查
       - name: 下载地址可达
         if: github.ref_type == 'tag'

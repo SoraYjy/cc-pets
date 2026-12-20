@@ -20,7 +20,7 @@ cc-pets：Tauri 2 写的 macOS 桌面助手。一个形象常驻桌面，反映�
 | 工作流 | 触发 | 做什么 |
 |---|---|---|
 | `CI` | 推 main、提 PR | `npm ci` → shellcheck → `npm run build` → `npm test` → `cargo test` |
-| `Release` | 推 `v*` tag；手动触发 | `build` 作业：版本一致性 D7 → `scripts/build-release.sh` → 启动冒烟 D5 → 上传产物。`release` 作业只在 tag 触发时接着跑：取产物、检出 main、跑 `scripts/publish-release.sh`。手动触发时可以带演练，`release` 作业只走到传资产 |
+| `Release` | 推 `v*` tag；手动触发 | `build` 作业：版本一致性 D7 → `scripts/build-release.sh` → 启动冒烟 D5 → 上传产物。`release` 作业只在 tag 触发时接着跑：取产物、检出 main、跑 `scripts/publish-release.sh`。手动触发时可以带演练（`-f rehearse_release=true`），`release` 作业按产物版本号建草稿、传资产、删草稿，只走到传资产 |
 
 - CI 里会删掉 `src-tauri/.cargo/config.toml`：那是国内镜像配置，runner 在境外，走官方源。本机别删
 - 产物是 `cc-pets_<版本>_aarch64.dmg` 与 `SHA256SUMS`；artifact 名 `cc-pets-<版本>`，保留 14 天
@@ -72,7 +72,7 @@ tag 必须等于 `v` + 版本号，否则 D7 让 `build` 作业直接红。细�
 | `scripts/smoke-launch.sh <cc-pets.app \| 产物.dmg>` | 启动冒烟 D5，只在干净机器上有意义 |
 | `scripts/check-versions.sh [<仓库根>] [<tag>]` | 版本一致性 D7，首行输出 `version <版本>` |
 | `scripts/update-cask.sh <版本> <sha256> [<输出文件>]` | 生成 brew 配方 D6 |
-| `scripts/publish-release.sh [--rehearse] <tag \| latest> <产物目录>` | 发布 D8：产物齐备才动手，草稿 → 传资产 → 公开 → 配方提交回 main，重跑安全。`--rehearse` 走到传资产就删草稿 |
+| `scripts/publish-release.sh [--rehearse] <tag \| next> <产物目录>` | 发布 D8：产物齐备才动手，草稿 → 传资产 → 公开 → 配方提交回 main，重跑安全。`--rehearse` 走到传资产就删草稿 |
 | `scripts/install-app.sh <cc-pets.app> <目标目录>` | 替换式安装：先拷到旁边，核对无误才换上 |
 | `scripts/install.sh [--yes] [--no-install] [--check]` | 一键构建，不改任何用户级文件 |
 | `scripts/check-node-version.sh <版本>` | Node 版本判定，`install.sh` 用它 |
