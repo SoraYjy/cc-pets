@@ -1,9 +1,17 @@
-// decidePetAnim 金测（形象动作 v2）：裁决顺序即规则——上升沿挥手 > 到期
-// 微动 > base 归位 > 不动。随机数不入函数（microChoice/nextDelayMs 都是
-// 调用方入参），这里全部确定性断言。
+// decidePetAnim 金测（形象动作 v2 → 2026-12 形象格式对齐 Codex Pets）：裁决顺序即
+// 规则——到期微动 > base 归位 > 不动。事件动画（done / wave / failed）的
+// 「在播的不被打断」由 shouldPlayEvent 单独判。随机数不入函数（microChoice /
+// nextDelayMs 都是调用方入参），这里全部确定性断言。
 import { describe, expect, it } from "vitest";
 
-import { decidePetAnim, MICRO_MAX_MS, MICRO_MIN_MS } from "./pet-anim";
+import {
+  baseAnimOf,
+  decidePetAnim,
+  EVENT_ANIMS,
+  MICRO_MAX_MS,
+  MICRO_MIN_MS,
+  shouldPlayEvent,
+} from "./pet-anim";
 
 const NOW = 1_000_000;
 const DELAY = 12_345;
@@ -11,8 +19,6 @@ const EXPECTED_NEXT = NOW + DELAY; // 1_012_345
 
 interface Overrides {
   busy?: boolean;
-  hovering?: boolean;
-  prevHovering?: boolean;
   currentAnim?: string;
   currentIsOneShot?: boolean;
   microChoice?: string | null;
@@ -23,8 +29,6 @@ interface Overrides {
 function inputs(o: Overrides = {}) {
   return {
     busy: o.busy ?? false,
-    hovering: o.hovering ?? false,
-    prevHovering: o.prevHovering ?? false,
     currentAnim: o.currentAnim ?? "idle",
     currentIsOneShot: o.currentIsOneShot ?? false,
     // null 是有意义的入参（没有微动条目的形象），不能用 ?? 兜底
@@ -40,61 +44,33 @@ describe("pet anim constants", () => {
     expect(MICRO_MIN_MS).toBe(8_000);
     expect(MICRO_MAX_MS).toBe(20_000);
   });
+
+  it("event anims are done, wave and failed", () => {
+    expect([...EVENT_ANIMS].sort()).toEqual(["done", "failed", "wave"]);
+  });
 });
 
-describe("decidePetAnim — hover rising edge", () => {
-  it("waves on hover rising edge over still base", () => {
-    const d = decidePetAnim(inputs({ hovering: true, prevHovering: false }), NOW);
-    expect(d.play).toBe("wave");
-    expect(d.nextMicroAt).toBe(EXPECTED_NEXT);
+describe("shouldPlayEvent", () => {
+  it("an event in flight is not interrupted, anything else is", () => {
+    expect(shouldPlayEvent("idle", false)).toBe(true);
+    expect(shouldPlayEvent("working", false)).toBe(true);
+    expect(shouldPlayEvent("blink", true)).toBe(true); // 微动可以让位
+    expect(shouldPlayEvent("done", true)).toBe(false);
+    expect(shouldPlayEvent("wave", true)).toBe(false);
+    expect(shouldPlayEvent("failed", true)).toBe(false);
   });
+});
 
-  it("does not interrupt done (event anim)", () => {
-    const d = decidePetAnim(
-      inputs({ hovering: true, currentAnim: "done", currentIsOneShot: true }),
-      NOW,
-    );
-    expect(d.play).toBeNull();
-  });
-
-  it("does not interrupt an in-flight wave (no re-trigger)", () => {
-    const d = decidePetAnim(
-      inputs({ hovering: true, currentAnim: "wave", currentIsOneShot: true }),
-      NOW,
-    );
-    expect(d.play).toBeNull();
-  });
-
-  it("interrupts ambient micro (blink mid-play)", () => {
-    const d = decidePetAnim(
-      inputs({ hovering: true, currentAnim: "blink", currentIsOneShot: true }),
-      NOW,
-    );
-    expect(d.play).toBe("wave");
-  });
-
-  it("interrupts the working loop (busy base)", () => {
-    const d = decidePetAnim(
-      inputs({ busy: true, hovering: true, currentAnim: "working" }),
-      NOW,
-    );
-    expect(d.play).toBe("wave");
-  });
-
-  it("fires nothing while hover is held (no spam)", () => {
-    const d = decidePetAnim(inputs({ hovering: true, prevHovering: true }), NOW);
-    expect(d.play).toBeNull();
-  });
-
-  it("fires nothing on the falling edge", () => {
-    const d = decidePetAnim(inputs({ prevHovering: true }), NOW);
-    expect(d.play).toBeNull();
+describe("baseAnimOf", () => {
+  it("working when busy, idle otherwise", () => {
+    expect(baseAnimOf(true)).toBe("working");
+    expect(baseAnimOf(false)).toBe("idle");
   });
 });
 
 describe("decidePetAnim — ambient micro-motion", () => {
   it("plays the chosen micro when due", () => {
-    for (const microChoice of ["blink", "swish"] as const) {
+    for (const microChoice of ["blink", "swish"]) {
       const d = decidePetAnim(inputs({ microDue: true, microChoice }), NOW);
       expect(d.play).toBe(microChoice);
       expect(d.nextMicroAt).toBe(EXPECTED_NEXT);
@@ -123,17 +99,23 @@ describe("decidePetAnim — ambient micro-motion", () => {
   });
 
   it("suppresses micro while an event one-shot is playing", () => {
-    const d = decidePetAnim(
-      inputs({ currentAnim: "done", currentIsOneShot: true, microDue: true }),
-      NOW,
-    );
-    expect(d.play).toBeNull();
-    expect(d.nextMicroAt).toBe(0);
+    for (const event of ["done", "wave", "failed"]) {
+      const d = decidePetAnim(
+        inputs({ currentAnim: event, currentIsOneShot: true, microDue: true }),
+        NOW,
+      );
+      expect(d.play, event).toBeNull();
+      expect(d.nextMicroAt, event).toBe(0);
+    }
   });
 
-  it("rising edge wins over a due micro in the same tick", () => {
-    const d = decidePetAnim(inputs({ hovering: true, microDue: true }), NOW);
-    expect(d.play).toBe("wave");
+  it("a due micro beats the base switch in the same tick", () => {
+    // 空闲、播着 working 循环（busy 刚翻假）、微动恰好到期：先播微动，播完回落 idle
+    const d = decidePetAnim(
+      inputs({ busy: false, currentAnim: "working", microDue: true }),
+      NOW,
+    );
+    expect(d.play).toBe("blink");
   });
 });
 

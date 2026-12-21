@@ -92,6 +92,26 @@ function fire(event: string, payload: unknown): Promise<unknown> {
   );
 }
 
+/** 在助手身上按一下再松开（窗口逻辑坐标 144, 250：身体的中间） */
+function clickPet(): Promise<unknown> {
+  return runner.eval(`
+    var o = { button: 0, clientX: 144, clientY: 250, bubbles: true };
+    document.dispatchEvent(new MouseEvent("mousedown", o));
+    document.dispatchEvent(new MouseEvent("mouseup", o));
+    return true;`);
+}
+
+/** 接下来 ms 毫秒里精灵一直停在第 row 行；中途离开就抛错 */
+async function staysOnRow(row: number, ms: number): Promise<void> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const got = await petRow();
+    if (got !== row) throw new Error(`期望停在第 ${row} 行，实际到了第 ${got} 行`);
+    if (Date.now() >= deadline) return;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+}
+
 const TURN_DONE = {
   sessionId: "s1",
   cwd: "/tmp/p",
@@ -299,5 +319,32 @@ describe("pet page: each action on its row", () => {
     expect(lines).toContain(
       'pet "fixture-v2" cannot be shown (its sheet cannot be read: no such file); using "default"',
     );
+  }, PAGE_TIMEOUT_MS);
+});
+
+// 挥手（Sora 的决定）：点击让对话窗出现或重新显示时挥一次；让对话窗隐藏的
+// 点击、因刚收起而跳过的点击不挥。
+describe("pet page: waving on click", () => {
+  it("a click that opens the chat makes the pet wave", async () => {
+    await loadPetPage("default");
+    await waitRow(0);
+    await clickPet();
+    await waitRow(3);
+    await waitRow(0); // 挥完回到待机
+  }, PAGE_TIMEOUT_MS);
+
+  it("a click that hides the chat does not wave; the next one that shows it again does", async () => {
+    await loadPetPage("default");
+    await waitRow(0);
+    await clickPet(); // 开对话窗：挥
+    await waitRow(3);
+    await waitRow(0);
+    await clickPet(); // 关对话窗：不挥
+    await staysOnRow(0, 150);
+    await clickPet(); // 刚收起（不到 350 毫秒）：跳过，不挥
+    await staysOnRow(0, 400);
+    await clickPet(); // 收起已超过 350 毫秒：重新显示，挥
+    await waitRow(3);
+    await waitRow(0);
   }, PAGE_TIMEOUT_MS);
 });

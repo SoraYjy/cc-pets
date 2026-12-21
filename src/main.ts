@@ -23,12 +23,10 @@ import {
 } from "./format";
 import { pushCapped, type ChatEntry } from "./history";
 import {
-  buildUnionAlpha,
   cellOffset,
   cellPointAt,
   cellTopWhitespace,
   decideCursorIgnore,
-  decideHover,
   durationMs,
   fitForContent,
   frameAt,
@@ -53,7 +51,13 @@ import {
   type ActiveCompletion,
 } from "./taskcard-state";
 import { computePlacement } from "./placement";
-import { decidePetAnim, MICRO_MAX_MS, MICRO_MIN_MS } from "./pet-anim";
+import {
+  baseAnimOf,
+  decidePetAnim,
+  MICRO_MAX_MS,
+  MICRO_MIN_MS,
+  shouldPlayEvent,
+} from "./pet-anim";
 // 窗口/精灵布局常量与公式（回归机制第 1 步 Task 1 搬出）：不变量扫描与
 // 产品代码共用同一份，main.ts 不得再写同形表达式。
 import {
@@ -251,9 +255,9 @@ let busy = false;
 // The animation the live chain is playing — the restart point when the page
 // becomes visible again (elapsed re-bases at 0 there).
 let currentAnimName = "idle";
-// base 动画名：busy → working 循环；空闲 → idle（自有形象是单帧，播放器按
-// 「静止=无链」特例处理；导入的 Codex 形象是循环）。
-const baseOf = (): string => (busy ? "working" : "idle");
+// base 动画名（裁决在 pet-anim）：busy → working 循环；空闲 → idle（自有形象是
+// 单帧，播放器按「静止=无链」特例处理；导入的 Codex 形象是循环）。
+const baseOf = (): string => baseAnimOf(busy);
 // The sprite cell currently on screen (alpha hit testing reads this).
 let curFrame = { row: 0, col: 0 };
 // v1.2 Task 2 自检计数器：真实 style 写入次数（60s 汇报一次到 debug.log）。
@@ -310,10 +314,7 @@ function playAnimation(name: string): void {
 
 // ===== 形象动作 v2 编排：petAnimTick（唯一会 playAnimation 的决策入口）=====
 
-// 模块态：hover（光标压猫身，由 startCursorPoll 的 alpha 轮询喂边沿）与
-// 微动时钟。nextMicroAt 初值 MAX_SAFE_INTEGER——形象挂载前不微动。
-let hovering = false;
-let prevHovering = false;
+// 模块态：微动时钟。nextMicroAt 初值 MAX_SAFE_INTEGER——形象挂载前不微动。
 let nextMicroAt = Number.MAX_SAFE_INTEGER;
 let microPollTimer: number | null = null;
 /** 形象表里带 micro 的条目名，空闲时随机抽一个播；导入的 Codex 形象没有 */
@@ -325,6 +326,16 @@ const randMicroDelay = (): number =>
 const isOneShot = (name: string): boolean =>
   anims.find((a: AnimationDef) => a.name === name)?.loop === false;
 
+// 事件动画入口（done / wave / failed）：表里没有这个动作（例如它所在的行是空的，
+// 被兜底删掉了）、或另一个事件动画正在播，就什么都不做；否则播它，并重排微动
+// 时钟（事件之后助手要安静一会儿）。
+function playEvent(name: string): void {
+  if (!anims.some((a: AnimationDef) => a.name === name)) return;
+  if (!shouldPlayEvent(currentAnimName, isOneShot(currentAnimName))) return;
+  nextMicroAt = Date.now() + randMicroDelay();
+  playAnimation(name);
+}
+
 // 每 tick 把模块态翻译成 decidePetAnim 入参（随机数在此掷，函数保持确定
 // 性）。同步、幂等：无事发生时 decision.play = null，重复调用零副作用。
 function petAnimTick(): void {
@@ -332,8 +343,6 @@ function petAnimTick(): void {
   const d = decidePetAnim(
     {
       busy,
-      hovering,
-      prevHovering,
       currentAnim: currentAnimName,
       currentIsOneShot: isOneShot(currentAnimName),
       microChoice:
@@ -346,7 +355,6 @@ function petAnimTick(): void {
     },
     now,
   );
-  prevHovering = hovering;
   if (d.play !== null) {
     playAnimation(d.play);
   }
@@ -421,10 +429,6 @@ function setupSpriteWriteTelemetry(): void {
 const ALPHA_THRESHOLD = 16; // 0–255; below → transparent → ignore mouse
 
 let sheetAlpha: Uint8ClampedArray | null = null; // RGBA of the whole sheet
-// 全帧并集蒙版（格内 alpha-only，buildUnionAlpha 产物）：hover 信号专用
-// ——帧稳定（评审 I-1），与正在播哪帧无关；点击穿透仍读活帧 sheetAlpha
-// （既有验收行为，v1.3 起）。蒙版解码失败保持 null → hover 恒命中（255）。
-let sheetUnionAlpha: Uint8ClampedArray | null = null;
 let ignoringMouse = false;
 let dragging = false; // hoisted so the hit-test probe can pin non-ignore
 let pointerPressed = false; // mousedown→mouseup 之间：轮询/命中探针禁止翻穿透
@@ -479,21 +483,6 @@ function alphaAt(wx: number, wy: number): number {
   return sheetAlpha[(py * SHEET_W + px) * 4 + 3];
 }
 
-// hover 专用：同一逆变换，但读全帧并集蒙版（格内坐标，无 curFrame 偏移）
-// ——帧稳定，静止光标不因帧轮廓漂移产生伪上升沿（评审 I-1）。点击穿透
-// （alphaAt）继续读活帧：忽略判定属 v1.3 验收行为，本轮不动。
-function unionAlphaAt(wx: number, wy: number): number {
-  if (!sheetUnionAlpha) return 255; // no mask → treat everything as opaque
-  const lx = CELL_W / 2 + (wx - ELEM_X - CELL_W / 2) / petZoom;
-  const ly = CELL_H + (wy - (ELEM_Y + elemYShift) - CELL_H) / petZoom;
-  // 与 alphaAt 同一逆变换（含 petFit），只是读的是格内坐标的并集蒙版
-  const cell = cellPointAt(lx, ly, petFit);
-  if (!cell) return 0;
-  const px = Math.min(CELL_W - 1, Math.floor(cell.x));
-  const py = Math.min(CELL_H - 1, Math.floor(cell.y));
-  return sheetUnionAlpha[py * CELL_W + px];
-}
-
 // ⚙ 大小滑杆 / 启动设置（acceptance-fix-12）：transform: scale() 以
 // bottom-center 为原点——脚贴同一地面线、水平中心不漂（合成器路径，无重排）。
 // 命中映射（alphaAt）读同一 petZoom，缩放后点击穿透仍贴合猫体。
@@ -504,11 +493,10 @@ function applyPetZoom(z: number): void {
   }
 }
 
-// One global-cursor probe → window-logical coords → 两个 alpha：live（活帧，
-// 点击穿透用）与 hover（全帧并集，挥手信号用——评审 I-1）。255 when masks
-// aren't loaded yet (poll then keeps the window clickable, same as the
-// pre-mask default)。
-async function probeAlphas(): Promise<{ live: number; hover: number }> {
+// One global-cursor probe → window-logical coords → the alpha of the live
+// frame at that point (click-through). 255 when the mask isn't loaded yet
+// (poll then keeps the window clickable, same as the pre-mask default).
+async function probeAlpha(): Promise<number> {
   const win = getCurrentWindow();
   const [cursor, origin, sf] = await Promise.all([
     cursorPosition(),
@@ -517,7 +505,7 @@ async function probeAlphas(): Promise<{ live: number; hover: number }> {
   ]);
   const wx = (cursor.x - origin.x) / sf;
   const wy = (cursor.y - origin.y) / sf;
-  return { live: alphaAt(wx, wy), hover: unionAlphaAt(wx, wy) };
+  return alphaAt(wx, wy);
 }
 
 // 全局光标轮询（恒定运行，蒙版就绪后启动，双向翻转）：macOS 只给 key 窗口
@@ -534,17 +522,9 @@ function startCursorPoll(): void {
       // gesturing（原 busy 局部名）：模块级 busy 已是 session working 语义
       // （baseOf/petAnimTick），改名避免同文件双「busy」歧义。
       const gesturing = pointerPressed || dragging;
-      const { live, hover } = await probeAlphas();
+      const live = await probeAlpha();
       const ignore = decideCursorIgnore(live, gesturing, ALPHA_THRESHOLD);
       setIgnoreMouse(ignore);
-      // hover 边沿（形象动作 v2）：unionAlphaAt 全帧并集（帧稳定，I-1 修）
-      // + decideHover 手势冻结（按压/拖拽不重置 hover 态——否则松手伪
-      // 「进入」，每次点击松手都挥一次，I-2 修）。
-      const t = decideHover(gesturing, hovering, hover >= ALPHA_THRESHOLD);
-      if (t.hovering !== hovering) {
-        hovering = t.hovering;
-        petAnimTick(); // 落沿也要 tick：prevHovering 随拍同步，进入沿才有效
-      }
     })().catch((err: unknown) => {
       // Fail open: any probe failure returns the window to clickable.
       console.error("cursor poll failed:", err);
@@ -645,7 +625,7 @@ function setupListeners(): void {
     debug(
       `turn-complete received: sid=${e.payload.sessionId} summary=${e.payload.summary}`,
     );
-    playAnimation("done");
+    playEvent("done");
     // 任务浮窗：完成翻转——卡片翻「✓ 完成 + 项目名」保持 DONE_HOLD_MS
     // 后由判定自然失效（busy 已空 → 淡出）。系统通知链路保持不变。
     taskCardCompletion = {
@@ -1259,7 +1239,8 @@ async function openChatWindow(): Promise<void> {
 // reopen). An open bubble is now closed by the click; a closed one opens.
 async function onClickPet(): Promise<void> {
   debug("pet clicked");
-  // 打招呼卸任（形象动作 v2）：点击只开关聊天窗；表情归悬浮挥手（pet-anim）。
+  // 挥手（Sora 的决定，2026-12）：这次点击让对话窗出现或重新显示，就先挥一下；
+  // 让它隐藏的点击、因刚收起而跳过的点击不挥。
   let existing: WebviewWindow | null = null;
   try {
     existing = await WebviewWindow.getByLabel(CHAT_LABEL);
@@ -1287,6 +1268,7 @@ async function onClickPet(): Promise<void> {
       return;
     }
     debug("chat hidden → show", 5000);
+    playEvent("wave"); // 对话窗重新出现：先挥一下，不等窗口
     markBubbleShown(); // v1.2 Task 3: 气泡已上屏
     await placeWindowNearPet(existing, CHAT_WIDTH, CHAT_HEIGHT, "chat");
     await existing
@@ -1307,6 +1289,7 @@ async function onClickPet(): Promise<void> {
     debug("chat just hid → skip reopen (grace)", 5000);
     return;
   }
+  playEvent("wave"); // 对话窗即将出现：先挥一下，不等窗口
   openChatWindowSerialized().catch((err: unknown) =>
     showDebug(`openChatWindow failed: ${errorText(err)}`),
   );
@@ -1884,7 +1867,6 @@ async function mountPet(petId?: string): Promise<void> {
   anims = usable;
   microNames = usable.filter((a) => a.micro).map((a) => a.name);
   sheetAlpha = alpha;
-  sheetUnionAlpha = buildUnionAlpha(alpha, SHEET_W, CELL_W, CELL_H);
   sheetRows = rows;
   petFit = fit;
   // 头顶留白随缩放折算：贴底偏移 + 格顶留白 × fit。拖拽贴顶读同一个数。

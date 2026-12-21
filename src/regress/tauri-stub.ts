@@ -114,6 +114,7 @@ const PET_PAGE_ANSWERS = String.raw`
   // 再造一个，圈里的应答又都是立刻兑现的，页面就再也回不到事件循环了
   // （执行器只能报「停摆」）。
   var created = [];
+  var hidden = [];
   var ownLabel = window.__REGRESS_LABEL__ || "pet";
   // 应答只认某个窗口时回它：别的窗口问过来仍按白名单之外处理，进 unexpected
   var NOT_HERE = {};
@@ -162,6 +163,22 @@ const PET_PAGE_ANSWERS = String.raw`
     // 置顶与挪位置：助手窗和任务卡窗在真机上都做得到
     "plugin:window|set_always_on_top": function () { return null; },
     "plugin:window|set_position": function () { return null; },
+    // 对话窗的开关与查询。造出来的窗口起初是可见的，hide 之后不可见
+    "plugin:window|is_visible": function (args) {
+      return created.indexOf(args.label) !== -1 && hidden.indexOf(args.label) === -1;
+    },
+    "plugin:window|hide": function (args) {
+      if (hidden.indexOf(args.label) === -1) hidden.push(args.label);
+      return null;
+    },
+    "plugin:window|show": function (args) {
+      hidden = hidden.filter(function (label) { return label !== args.label; });
+      return null;
+    },
+    "plugin:window|unminimize": function () { return null; },
+    "plugin:window|set_focus": function () { return null; },
+    // 对话进程：回一个 pid
+    "spawn_chat": function () { return "0"; },
     // 系统通知：没授权、也申请不到
     "plugin:notification|is_permission_granted": function () { return false; },
     "plugin:notification|request_permission": function () { return "denied"; }
