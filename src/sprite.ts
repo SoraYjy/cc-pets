@@ -1,3 +1,5 @@
+import { normalizeAnims } from "./pet-manifest";
+
 export interface AnimationDef {
   name: string;
   row: number;
@@ -175,14 +177,8 @@ export async function loadPet(baseUrl: string, petSkin?: string): Promise<Pet> {
     throw new Error(`Failed to load pet.json from ${baseUrl}: ${res.status}`);
   }
   const json = await res.json();
-  // 清单里的 fps 换成逐帧时长（任务 2 挪进 pet-manifest 的 normalizeAnims）
-  type JsonAnim = Omit<AnimationDef, "frameMs"> & { fps: number };
-  const anims: AnimationDef[] = (json.animations as JsonAnim[]).map(({ fps, ...a }) => ({
-    ...a,
-    frameMs: Array(a.frames).fill(1000 / fps),
-  }));
   return {
-    anims,
+    anims: normalizeAnims(json.animations),
     sheet: `${baseUrl}/${resolveSheetPath(json.skins, json.spritesheetPath, petSkin)}`,
   };
 }
