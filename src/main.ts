@@ -577,6 +577,18 @@ interface TurnCompletePayload {
   // entry's name and the turn_duration row's durationMs (null when absent).
   name: string;
   durationMs: number | null;
+  // 这一回合以接口报错结束：null 或 "api-error"（watcher.rs，2026-12）。
+  // 这条路上其余副作用照旧（任务卡、通知、聊天记录行），只把动画换成失败。
+  failed: string | null;
+}
+
+// 用户中断的回合（watcher.rs 的 turn-failed，2026-12）：中断的回合没有结束行，
+// 所以单独一个事件。
+interface TurnFailedPayload {
+  sessionId: string;
+  cwd: string;
+  name: string;
+  reason: string; // 目前只有 "interrupted"
 }
 
 // v1.2 Task 4: watcher 每 tick 对 alive 列表整体 emit 的会话快照（多会话
@@ -625,7 +637,7 @@ function setupListeners(): void {
     debug(
       `turn-complete received: sid=${e.payload.sessionId} summary=${e.payload.summary}`,
     );
-    playEvent("done");
+    playEvent(e.payload.failed ? "failed" : "done");
     // 任务浮窗：完成翻转——卡片翻「✓ 完成 + 项目名」保持 DONE_HOLD_MS
     // 后由判定自然失效（busy 已空 → 淡出）。系统通知链路保持不变。
     taskCardCompletion = {
@@ -695,6 +707,16 @@ function setupListeners(): void {
         debug("notification skipped: permission not granted");
       }
     })().catch((err: unknown) => showDebug(`notification failed: ${errorText(err)}`));
+  });
+
+  // 回合被用户中断：只播失败动作，并把该会话从「× 过的卡本回合静音」的集合里
+  // 拿掉——回合结束了，下回合照常浮现（静音本来在回合结束时清，中断的回合此前
+  // 没有这个时机）。不发通知、不写聊天记录行、不广播摘要：中断的回合现在也
+  // 没有这些。
+  void listen<TurnFailedPayload>("turn-failed", (e) => {
+    debug(`turn-failed received: sid=${e.payload.sessionId} reason=${e.payload.reason}`);
+    playEvent("failed");
+    taskCardDismissedSids.delete(e.payload.sessionId);
   });
 
   // 设置窗口换了形象 → 重新向形象目录要这一只（新放进 ~/.cc-pets/pets/ 的包

@@ -322,6 +322,33 @@ describe("pet page: each action on its row", () => {
   }, PAGE_TIMEOUT_MS);
 });
 
+// 失败动作：回合以接口报错或用户中断结束时播第 5 行（失败），不播完成。
+describe("pet page: a failed turn", () => {
+  it("a failed turn plays failed, not done", async () => {
+    await loadPetPage("default");
+    await fire("session-status", { working: true });
+    await waitRow(7);
+    await fire("turn-complete", {
+      sessionId: "s1",
+      cwd: "/tmp/p",
+      summary: "",
+      name: "t",
+      durationMs: null,
+      failed: "api-error",
+    });
+    await waitRow(5);
+    await waitRow(7); // 播完回到干活
+  }, PAGE_TIMEOUT_MS);
+
+  it("an interrupted turn plays failed", async () => {
+    await loadPetPage("default");
+    await waitRow(0);
+    await fire("turn-failed", { sessionId: "s1", cwd: "/tmp/p", name: "t", reason: "interrupted" });
+    await waitRow(5);
+    await waitRow(0); // 播完回到待机
+  }, PAGE_TIMEOUT_MS);
+});
+
 // 挥手（Sora 的决定）：点击让对话窗出现或重新显示时挥一次；让对话窗隐藏的
 // 点击、因刚收起而跳过的点击不挥。
 describe("pet page: waving on click", () => {

@@ -66,8 +66,38 @@ pub enum LineEvent {
         session_id: String,
         duration_ms: Option<u64>,
     },
+    /// assistant 行且 `isApiErrorMessage == true`、不是子代理行（2026-12，
+    /// 失败的识别）：这一回合以接口报错结束。行内 sessionId 缺失 → Other。
+    ApiError { session_id: String },
+    /// user 行、不是子代理行，正文去空白后等于 `[Request interrupted by user]`
+    /// （字符串正文，或只含一个 text 块）：这一回合被用户中断。工具授权那种
+    /// （带 `for tool use`）不算。行内 sessionId 缺失 → Other。
+    Interrupted { session_id: String },
     /// 其余一切（user / cost-state / 非法 JSON / 缺字段）。
     Other,
+}
+
+/// 这一行是不是子代理里的（isSidechain 为 true）。子代理里的报错与中断不是主
+/// 会话的回合失败。
+fn is_sidechain(v: &Value) -> bool {
+    v.get("isSidechain").and_then(Value::as_bool) == Some(true)
+}
+
+/// user 行的中断正文：是 `[Request interrupted by user]`（去空白后）才返回 true。
+fn is_user_interrupt(v: &Value) -> bool {
+    const MARK: &str = "[Request interrupted by user]";
+    let Some(msg) = v.get("message") else {
+        return false;
+    };
+    let text = match msg.get("content") {
+        Some(Value::String(s)) => Some(s.as_str()),
+        Some(Value::Array(items)) if items.len() == 1 => items[0]
+            .get("text")
+            .and_then(Value::as_str)
+            .filter(|_| items[0].get("type").and_then(Value::as_str) == Some("text")),
+        _ => None,
+    };
+    text.is_some_and(|t| t.trim() == MARK)
 }
 
 /// 宽松解析一行 transcript jsonl。未知/非法一律 [`LineEvent::Other`]。
@@ -77,6 +107,15 @@ pub fn parse_jsonl_line(raw: &str) -> LineEvent {
     };
     match v.get("type").and_then(Value::as_str) {
         Some("assistant") => {
+            // 接口报错先判：报错行的正文是给用户看的错误信息，不是回合摘要
+            if v.get("isApiErrorMessage").and_then(Value::as_bool) == Some(true) && !is_sidechain(&v) {
+                return match v.get("sessionId").and_then(Value::as_str) {
+                    Some(sid) => LineEvent::ApiError {
+                        session_id: sid.to_string(),
+                    },
+                    None => LineEvent::Other,
+                };
+            }
             let msg = v.get("message");
             if msg.and_then(|m| m.get("stop_reason")).and_then(Value::as_str) != Some("end_turn") {
                 return LineEvent::Other;
@@ -102,6 +141,17 @@ pub fn parse_jsonl_line(raw: &str) -> LineEvent {
                 Some(sid) => LineEvent::TurnDuration {
                     session_id: sid.to_string(),
                     duration_ms: v.get("durationMs").and_then(Value::as_u64),
+                },
+                None => LineEvent::Other,
+            }
+        }
+        Some("user") => {
+            if is_sidechain(&v) || !is_user_interrupt(&v) {
+                return LineEvent::Other;
+            }
+            match v.get("sessionId").and_then(Value::as_str) {
+                Some(sid) => LineEvent::Interrupted {
+                    session_id: sid.to_string(),
                 },
                 None => LineEvent::Other,
             }
@@ -251,6 +301,12 @@ pub fn run_poller<E>(
     let mut last_activity: std::collections::HashMap<String, String> =
         std::collections::HashMap::new();
     let mut prev_working: Option<bool> = None;
+    // sid → 本回合的失败记录：(原因, 记下的时刻)。三种情况作废（设计稿 7.6，
+    // 缺一种都会把下一个正常回合错标成失败）：被 turn-complete 取走；同一会话
+    // 出现中断；一轮扫描结束时，会话在本轮开头不是忙碌状态、且记录已经存活了
+    // 一个轮询间隔——接口报错后偶尔没有结束行，记录会跨回合留下来。
+    let mut failure_marks: std::collections::HashMap<String, (&'static str, std::time::Instant)> =
+        std::collections::HashMap::new();
 
     loop {
         // stop 为真 → 立即返回
@@ -389,6 +445,8 @@ pub fn run_poller<E>(
                         // 内 md 全量渲染；系统通知由 main.ts 自行再截 200。
                         if session_id == *sid {
                             let summary = last_end_turn.remove(sid).unwrap_or_default();
+                            // 这一回合有没有以接口报错结束：取走记录并清掉
+                            let failed = failure_marks.remove(sid).map(|(reason, _)| reason);
                             emit(
                                 "turn-complete",
                                 serde_json::json!({
@@ -397,6 +455,29 @@ pub fn run_poller<E>(
                                     "summary": truncate_chars(&summary, 4000),
                                     "name": name,
                                     "durationMs": duration_ms,
+                                    "failed": failed,
+                                }),
+                            );
+                        }
+                    }
+                    LineEvent::ApiError { session_id } => {
+                        // 行内 sessionId 与本文件归属不一致的按 Other 处理，与 turn_duration 一致
+                        if session_id == *sid {
+                            failure_marks.insert(sid.clone(), ("api-error", std::time::Instant::now()));
+                        }
+                    }
+                    LineEvent::Interrupted { session_id } => {
+                        if session_id == *sid {
+                            // 中断的回合没有结束行：这里就是它的结束。之前记下的接口
+                            // 报错一并清掉，免得留给下一个回合
+                            failure_marks.remove(sid);
+                            emit(
+                                "turn-failed",
+                                serde_json::json!({
+                                    "sessionId": sid,
+                                    "cwd": cwd,
+                                    "name": name,
+                                    "reason": "interrupted",
                                 }),
                             );
                         }
@@ -406,7 +487,19 @@ pub fn run_poller<E>(
             }
         }
 
-        // ---- 4. 尾读状态跨 staleness 间隙保留（acceptance round 2）----
+        // ---- 4. 失败记录的作废 ----
+        // 放在一轮的末尾：忙碌与否是这一轮开头读的，放在开头就成了「先清再读」。
+        // 宽限一个轮询间隔是为「注册表已经翻成空闲、结束行还没落到 transcript」
+        // 的那一瞬留的——清得太早，紧跟在后面的结束行就标不上失败。
+        let now = std::time::Instant::now();
+        failure_marks.retain(|mark_sid, (_, at)| {
+            let busy_at_start = alive
+                .iter()
+                .any(|(sid, _, _, status, _)| sid == mark_sid && status == "busy");
+            busy_at_start || now.saturating_duration_since(*at) < interval
+        });
+
+        // ---- 5. 尾读状态跨 staleness 间隙保留（acceptance round 2）----
         // 不再按本轮 alive 清理 tails/last_end_turn：注册表 updatedAt 只在
         // 状态迁移时刷新（实测 2.1.302/2.1.310：busy 期间心跳可冻结 82s/
         // 185s 以上），busy 超过 60s 的回合会被 staleness 剔出 alive——旧
@@ -418,7 +511,7 @@ pub fn run_poller<E>(
         // staleness 间隙——live 会话恒在 alive、持续续读；本保留机制在
         // unix 上仅剩「注册表重写瞬间」的窄窗，在非 unix 平台承担原职责。）
 
-        // ---- 5. sessions-snapshot（v1.2 Task 4）：每 tick 末尾对 alive 列表
+        // ---- 6. sessions-snapshot（v1.2 Task 4）：每 tick 末尾对 alive 列表
         // 整体 emit——右键猫呼出的会话面板数据源。payload 小（N×6 字段），
         // 2s 一次可接受；不做增量/去抖，面板按 status+project 排序自渲染。
         // v1.3 Task 1：字段扩到六项（+activity 最近工具活动）。
@@ -447,7 +540,7 @@ pub fn run_poller<E>(
             }),
         );
 
-        // ---- 6. 分段 sleep：每 ≤200ms 查一次 stop，保证停止延迟有界 ----
+        // ---- 7. 分段 sleep：每 ≤200ms 查一次 stop，保证停止延迟有界 ----
         let deadline = std::time::Instant::now() + interval;
         while !stop.load(std::sync::atomic::Ordering::Relaxed) {
             let now = std::time::Instant::now();
@@ -705,6 +798,127 @@ mod tests {
         assert_eq!(extract_activity(&row), None);
     }
 
+    // ===== 2026-12 形象格式对齐 Codex Pets：失败的识别 =====
+
+    /// 一条真实的接口报错行的形状（内容换成占位）：assistant 行、
+    /// isApiErrorMessage 为 true、不是子代理行。
+    fn api_error_row(sid: Option<&str>, sidechain: bool) -> serde_json::Value {
+        let mut row = json!({
+            "type": "assistant",
+            "isApiErrorMessage": true,
+            "isSidechain": false,
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "text", "text": "API Error: …"}],
+                "stop_reason": "stop_sequence",
+            },
+        });
+        if let Some(sid) = sid {
+            row["sessionId"] = json!(sid);
+        }
+        if sidechain {
+            row["isSidechain"] = json!(true);
+        }
+        row
+    }
+
+    #[test]
+    fn an_api_error_record_is_recognised() {
+        assert_eq!(
+            parse_jsonl_line(&api_error_row(Some("s1"), false).to_string()),
+            LineEvent::ApiError { session_id: "s1".to_string() }
+        );
+        // 缺 sessionId → Other（与 turn_duration 的缺字段兜底一致）
+        assert!(matches!(
+            parse_jsonl_line(&api_error_row(None, false).to_string()),
+            LineEvent::Other
+        ));
+        // isApiErrorMessage 为 false 的普通 assistant 行不是报错
+        let mut plain = api_error_row(Some("s1"), false);
+        plain["isApiErrorMessage"] = json!(false);
+        assert!(matches!(
+            parse_jsonl_line(&plain.to_string()),
+            LineEvent::Other
+        ));
+    }
+
+    #[test]
+    fn an_api_error_in_a_sidechain_is_ignored() {
+        // 子代理里的接口报错不是主会话的回合失败（Review Focus 4）
+        assert!(matches!(
+            parse_jsonl_line(&api_error_row(Some("s1"), true).to_string()),
+            LineEvent::Other
+        ));
+    }
+
+    #[test]
+    fn a_user_interrupt_is_recognised_as_plain_text_and_as_a_text_block() {
+        let block = json!({
+            "type": "user",
+            "isSidechain": false,
+            "sessionId": "s1",
+            "message": {"role": "user", "content": [{"type": "text", "text": "[Request interrupted by user]"}]},
+        });
+        assert_eq!(
+            parse_jsonl_line(&block.to_string()),
+            LineEvent::Interrupted { session_id: "s1".to_string() }
+        );
+        // 正文是字符串，前后带空白
+        let text = json!({
+            "type": "user",
+            "isSidechain": false,
+            "sessionId": "s1",
+            "message": {"role": "user", "content": "  [Request interrupted by user]\n"},
+        });
+        assert_eq!(
+            parse_jsonl_line(&text.to_string()),
+            LineEvent::Interrupted { session_id: "s1".to_string() }
+        );
+    }
+
+    #[test]
+    fn an_interrupt_for_tool_use_is_not_a_failed_turn() {
+        // Review Focus 4：工具授权那种中断（正文带 for tool use）不算失败
+        let tool_use = json!({
+            "type": "user",
+            "isSidechain": false,
+            "sessionId": "s1",
+            "message": {"role": "user", "content": [{"type": "text", "text": "[Request interrupted by user for tool use]"}]},
+        });
+        assert!(matches!(
+            parse_jsonl_line(&tool_use.to_string()),
+            LineEvent::Other
+        ));
+        // 子代理里的中断也不算
+        let mut sidechain = json!({
+            "type": "user",
+            "isSidechain": true,
+            "sessionId": "s1",
+            "message": {"role": "user", "content": [{"type": "text", "text": "[Request interrupted by user]"}]},
+        });
+        assert!(matches!(
+            parse_jsonl_line(&sidechain.to_string()),
+            LineEvent::Other
+        ));
+        // 刚才那句话被别的行引用（assistant 行、或 text 块不止一个）也不算
+        sidechain["isSidechain"] = json!(false);
+        sidechain["type"] = json!("assistant");
+        assert!(matches!(
+            parse_jsonl_line(&sidechain.to_string()),
+            LineEvent::Other
+        ));
+    }
+
+    #[test]
+    fn an_interrupt_without_a_session_id_is_ignored() {
+        let row = json!({
+            "type": "user",
+            "isSidechain": false,
+            "message": {"role": "user", "content": [{"type": "text", "text": "[Request interrupted by user]"}]},
+        });
+        assert!(matches!(parse_jsonl_line(&row.to_string()), LineEvent::Other));
+    }
+
     #[test]
     fn test_extract_activity_takes_first_tool_use_block() {
         let row = json!({
@@ -783,6 +997,15 @@ mod poller_tests {
 
     /// 独立线程跑 run_poller（阻塞当前线程则收不到事件），返回 (rx, stop)。
     fn spawn_poller(claude_dir: &std::path::Path) -> (Receiver<Ev>, Arc<AtomicBool>) {
+        spawn_poller_every(claude_dir, Duration::from_millis(20))
+    }
+
+    /// 同上，轮询间隔由调用方定。失败的识别那几枚用例要按「轮」对齐时间，
+    /// 20 毫秒太短，一轮之内塞不进两次落盘。
+    fn spawn_poller_every(
+        claude_dir: &std::path::Path,
+        interval: Duration,
+    ) -> (Receiver<Ev>, Arc<AtomicBool>) {
         let (tx, rx) = channel();
         let emit = move |e: &str, v: serde_json::Value| {
             let _ = tx.send((e.to_string(), v));
@@ -794,7 +1017,7 @@ mod poller_tests {
             run_poller(
                 &dir,
                 Arc::new(Mutex::new(HashSet::new())),
-                Duration::from_millis(20),
+                interval,
                 thread_stop,
                 emit,
             );
@@ -901,6 +1124,7 @@ mod poller_tests {
             "summary": "新增摘要",
             "name": "t",
             "durationMs": 61000,
+            "failed": null,
         });
         let hit = wait_for(
             &rx,
@@ -1241,6 +1465,7 @@ mod poller_tests {
             "summary": "A 新回合",
             "name": "alpha",
             "durationMs": 42000,
+            "failed": null,
         });
         let hit = recv_collect(
             &rx,
@@ -1258,6 +1483,7 @@ mod poller_tests {
             "summary": "B 新回合",
             "name": "beta",
             "durationMs": serde_json::Value::Null,
+            "failed": null,
         });
         let hit = recv_collect(
             &rx,
@@ -1456,6 +1682,7 @@ mod poller_tests {
             "summary": "间隙内完成",
             "name": "t",
             "durationMs": 61000,
+            "failed": null,
         });
         let hit = recv_collect(
             &rx,
@@ -1613,5 +1840,176 @@ mod poller_tests {
             "activity must be retained after idle, got {:?}",
             events
         );
+    }
+
+    // ===== 2026-12 形象格式对齐 Codex Pets：失败的识别（轮询循环） =====
+    // 行的形状取自真实 transcript（内容换成占位）。
+
+    const API_ERROR_LINE: &str = concat!(
+        r#"{"type":"assistant","isApiErrorMessage":true,"isSidechain":false,"sessionId":"fs","#,
+        r#""message":{"role":"assistant","content":[{"type":"text","text":"API Error: …"}],"stop_reason":"stop_sequence"}}"#,
+        "\n",
+    );
+    const INTERRUPT_LINE: &str = concat!(
+        r#"{"type":"user","isSidechain":false,"sessionId":"fs","#,
+        r#""message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}"#,
+        "\n",
+    );
+    const END_LINE: &str =
+        r#"{"type":"system","subtype":"turn_duration","sessionId":"fs","durationMs":1000}"#;
+
+    /// 把几行原样追加到 transcript 末尾
+    fn append_lines(root: &std::path::Path, cwd: &str, sid: &str, text: &str) {
+        use std::io::Write as _;
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(root.join("projects").join(encode_cwd(cwd)).join(format!("{sid}.jsonl")))
+            .unwrap();
+        f.write_all(text.as_bytes()).unwrap();
+    }
+
+    /// 改写注册表条目的 status，其余字段不动
+    fn set_status(root: &std::path::Path, pid: u32, sid: &str, status: &str) {
+        let path = root.join("sessions").join(format!("{pid}-{sid}.json"));
+        let mut entry: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        entry["status"] = json!(status);
+        std::fs::write(&path, entry.to_string()).unwrap();
+    }
+
+    /// 等轮询器再跑完 count 轮（每轮末尾发一次 sessions-snapshot）
+    fn wait_ticks(rx: &Receiver<Ev>, count: usize) {
+        for _ in 0..count {
+            assert!(
+                wait_for(rx, |(e, _)| e == "sessions-snapshot", Duration::from_secs(2)).is_some(),
+                "poller stopped before {count} more ticks"
+            );
+        }
+    }
+
+    fn wait_turn_complete(rx: &Receiver<Ev>) -> serde_json::Value {
+        let (_, v) = wait_for(&rx, |(e, _)| e == "turn-complete", Duration::from_secs(2))
+            .expect("expected a turn-complete event");
+        v
+    }
+
+    /// 这些用例的轮询间隔：一轮之内放得进两次落盘，整套也就慢一两秒
+    const SLOW_TICK: Duration = Duration::from_millis(200);
+
+    /// 一个空闲的会话、轮询器（间隔 SLOW_TICK）已过首扫（首见不重放）。返回
+    /// (tmp, cwd, rx, stop)。返回时一轮刚结束：接下来的落盘都落在两轮之间，
+    /// 下一轮读到。
+    fn idle_session() -> (
+        tempfile::TempDir,
+        String,
+        Receiver<Ev>,
+        Arc<AtomicBool>,
+    ) {
+        let tmp = tempfile::tempdir().unwrap();
+        let pid = std::process::id();
+        let cwd = make_session(tmp.path(), pid, "fs", "t", "idle", now_ms(), "历史回合");
+        let (rx, stop) = spawn_poller_every(tmp.path(), SLOW_TICK);
+        wait_ticks(&rx, 2);
+        (tmp, cwd, rx, stop)
+    }
+
+    #[test]
+    fn an_error_and_the_end_of_turn_in_one_read_mark_the_turn_failed() {
+        let (_tmp, cwd, rx, stop) = idle_session();
+        // 报错行与结束行同一批到达
+        append_lines(_tmp.path(), &cwd, "fs", &format!("{API_ERROR_LINE}{END_LINE}\n"));
+        let v = wait_turn_complete(&rx);
+        stop_and_drain(&stop, &rx);
+        assert_eq!(v["failed"], json!("api-error"), "payload {v}");
+        // 其余字段照旧
+        assert_eq!(v["sessionId"], json!("fs"));
+        assert_eq!(v["cwd"], json!(cwd));
+        assert_eq!(v["name"], json!("t"));
+        assert_eq!(v["durationMs"], json!(1000));
+    }
+
+    #[test]
+    fn cleanup_runs_after_the_read_not_before() {
+        // 报错行在忙碌时读到（记录随之存活超过一个轮询间隔）；之后注册表翻成
+        // 空闲、结束行才到。清理若放在一轮的开头，这条记录在读之前就被清掉了。
+        let tmp = tempfile::tempdir().unwrap();
+        let pid = std::process::id();
+        let cwd = make_session(tmp.path(), pid, "fs", "t", "busy", now_ms(), "历史回合");
+        let (rx, stop) = spawn_poller_every(tmp.path(), SLOW_TICK);
+        wait_ticks(&rx, 2);
+        append_lines(tmp.path(), &cwd, "fs", API_ERROR_LINE);
+        wait_ticks(&rx, 2); // 读到报错行的那一轮已过，记录存活了不止一个间隔
+        // 两件事都落在两轮之间：下一轮开头读到的是「空闲」，然后才读到结束行
+        set_status(tmp.path(), pid, "fs", "idle");
+        append_lines(tmp.path(), &cwd, "fs", &format!("{END_LINE}\n"));
+        let v = wait_turn_complete(&rx);
+        stop_and_drain(&stop, &rx);
+        assert_eq!(v["failed"], json!("api-error"), "payload {v}");
+    }
+
+    #[test]
+    fn a_fresh_failure_mark_outlives_one_read() {
+        // 状态一直是空闲：报错行这一轮读到，结束行下一轮才到。读到报错行的那一轮
+        // 末尾已经清理过一次，记录必须在。
+        let (_tmp, cwd, rx, stop) = idle_session();
+        append_lines(_tmp.path(), &cwd, "fs", API_ERROR_LINE);
+        wait_ticks(&rx, 1); // 读到报错行的那一轮走完了
+        append_lines(_tmp.path(), &cwd, "fs", &format!("{END_LINE}\n"));
+        let v = wait_turn_complete(&rx);
+        stop_and_drain(&stop, &rx);
+        assert_eq!(v["failed"], json!("api-error"), "payload {v}");
+    }
+
+    #[test]
+    fn an_error_without_an_end_of_turn_does_not_taint_the_next_turn() {
+        // 报错后没有结束行。记录存活满一个轮询间隔后作废，下一个正常回合不被错标。
+        let (_tmp, cwd, rx, stop) = idle_session();
+        append_lines(_tmp.path(), &cwd, "fs", API_ERROR_LINE);
+        wait_ticks(&rx, 3); // 读到它的那一轮之后再过两轮，远超一个轮询间隔
+        append_turn(_tmp.path(), &cwd, "fs", "下一个回合", Some(2000));
+        let v = wait_turn_complete(&rx);
+        stop_and_drain(&stop, &rx);
+        assert_eq!(v["failed"], serde_json::Value::Null, "payload {v}");
+        assert_eq!(v["summary"], json!("下一个回合"));
+    }
+
+    #[test]
+    fn an_interrupt_emits_turn_failed_and_clears_the_mark() {
+        // 会话一直忙碌：报错的记录不会被「转空闲」作废，只有中断能把它清掉
+        let tmp = tempfile::tempdir().unwrap();
+        let pid = std::process::id();
+        let cwd = make_session(tmp.path(), pid, "fs", "t", "busy", now_ms(), "历史回合");
+        let (rx, stop) = spawn_poller(tmp.path());
+        wait_ticks(&rx, 2);
+        append_lines(tmp.path(), &cwd, "fs", API_ERROR_LINE);
+        wait_ticks(&rx, 2);
+        append_lines(tmp.path(), &cwd, "fs", INTERRUPT_LINE);
+        let hit = wait_for(&rx, |(e, _)| e == "turn-failed", Duration::from_secs(2));
+        stop_and_drain(&stop, &rx);
+        let (_, v) = hit.expect("expected a turn-failed event");
+        assert_eq!(
+            v,
+            json!({"sessionId": "fs", "cwd": cwd, "name": "t", "reason": "interrupted"})
+        );
+    }
+
+    #[test]
+    fn a_turn_after_an_interrupt_completes_normally() {
+        // 中断清掉报错的记录：之后同一会话的正常回合 failed 是 null
+        let tmp = tempfile::tempdir().unwrap();
+        let pid = std::process::id();
+        let cwd = make_session(tmp.path(), pid, "fs", "t", "busy", now_ms(), "历史回合");
+        let (rx, stop) = spawn_poller(tmp.path());
+        wait_ticks(&rx, 2);
+        append_lines(tmp.path(), &cwd, "fs", &format!("{API_ERROR_LINE}{INTERRUPT_LINE}"));
+        assert!(
+            wait_for(&rx, |(e, _)| e == "turn-failed", Duration::from_secs(2)).is_some(),
+            "expected a turn-failed event"
+        );
+        wait_ticks(&rx, 2);
+        append_turn(tmp.path(), &cwd, "fs", "中断后的回合", Some(3000));
+        let v = wait_turn_complete(&rx);
+        stop_and_drain(&stop, &rx);
+        assert_eq!(v["failed"], serde_json::Value::Null, "payload {v}");
     }
 }
