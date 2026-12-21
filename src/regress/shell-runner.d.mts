@@ -41,6 +41,12 @@ export function readFile(path: string): string;
 
 export function writeFile(path: string, contents: string): void;
 
+/** 读文件的字节 */
+export function readBytes(path: string): Uint8Array;
+
+/** 递归列出目录下扩展名在名单里的文件，返回绝对路径，顺序不保证 */
+export function listFiles(path: string, extensions: string[]): string[];
+
 /** 把 offset 处的字节与 0xff 异或 */
 export function flipByte(path: string, offset: number): void;
 

@@ -1,0 +1,83 @@
+{
+  "id": "lynn",
+  "displayName": "lynn",
+  "description": "lynn 官方立绘，最初由大模型生成的网格图导入；2026-12 由 4 行网格迁到 Codex V1 网格（scripts/migrate_pet_to_codex_v1.py）。",
+  "spritesheetPath": "spritesheet.png",
+  "animations": [
+    {
+      "name": "idle",
+      "row": 0,
+      "startCol": 0,
+      "frames": 1,
+      "fps": 1,
+      "loop": true
+    },
+    {
+      "name": "swish",
+      "row": 0,
+      "startCol": 1,
+      "frames": 2,
+      "fps": 3,
+      "loop": false,
+      "micro": true
+    },
+    {
+      "name": "blink",
+      "row": 0,
+      "startCol": 3,
+      "frames": 1,
+      "fps": 2,
+      "loop": false,
+      "micro": true
+    },
+    {
+      "name": "working",
+      "row": 7,
+      "startCol": 0,
+      "frames": 6,
+      "fps": 4.5,
+      "loop": true
+    },
+    {
+      "name": "done",
+      "row": 4,
+      "startCol": 0,
+      "frames": 4,
+      "fps": 4,
+      "loop": false
+    },
+    {
+      "name": "wave",
+      "row": 3,
+      "startCol": 0,
+      "frames": 4,
+      "fps": 5,
+      "loop": false
+    },
+    {
+      "name": "failed",
+      "row": 5,
+      "startCol": 0,
+      "frames": 1,
+      "frameMs": [
+        1200
+      ],
+      "loop": false
+    },
+    {
+      "name": "waiting",
+      "row": 6,
+      "startCol": 0,
+      "frames": 6,
+      "frameMs": [
+        150,
+        150,
+        150,
+        150,
+        150,
+        260
+      ],
+      "loop": true
+    }
+  ]
+}

@@ -12,9 +12,11 @@ import {
   closeSync,
   mkdtempSync,
   openSync,
+  readdirSync,
   readFileSync,
   readSync,
   rmSync,
+  statSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
@@ -57,6 +59,25 @@ export function readFile(path) {
 
 export function writeFile(path, contents) {
   writeFileSync(path, contents);
+}
+
+/** 读文件的字节（新数组，不是 Node 的 Buffer 视图） */
+export function readBytes(path) {
+  return new Uint8Array(readFileSync(path));
+}
+
+/** 递归列出目录下扩展名在名单里的文件，返回绝对路径，顺序不保证 */
+export function listFiles(path, extensions) {
+  const out = [];
+  const walk = (dir) => {
+    for (const name of readdirSync(dir)) {
+      const full = join(dir, name);
+      if (statSync(full).isDirectory()) walk(full);
+      else if (extensions.some((ext) => name.endsWith(ext))) out.push(full);
+    }
+  };
+  walk(path);
+  return out;
 }
 
 // 把 offset 处的字节与 0xff 异或：造一个「内容坏了一个字节」的文件。
