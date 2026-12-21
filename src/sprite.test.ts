@@ -5,6 +5,7 @@ import {
   cellTopWhitespace,
   decideCursorIgnore,
   decideHover,
+  durationMs,
   frameAt,
   offsetFor,
   resolveSheetPath,
@@ -50,8 +51,29 @@ describe("cellTopWhitespace", () => {
   });
 });
 
-const idle: AnimationDef = { name: "idle", row: 0, frames: 4, fps: 3, loop: true };
-const done: AnimationDef = { name: "done", row: 2, frames: 4, fps: 4, loop: false };
+// 清单里的 fps 在归一化后是等长的 frameMs（1000/fps）
+const idle: AnimationDef = {
+  name: "idle",
+  row: 0,
+  frames: 4,
+  frameMs: Array(4).fill(1000 / 3),
+  loop: true,
+};
+const done: AnimationDef = {
+  name: "done",
+  row: 2,
+  frames: 4,
+  frameMs: Array(4).fill(250),
+  loop: false,
+};
+// Codex 的 idle 行：一圈里五种时长，一个帧率装不下
+const codexIdle: AnimationDef = {
+  name: "idle",
+  row: 0,
+  frames: 6,
+  loop: true,
+  frameMs: [280, 110, 110, 140, 140, 320],
+};
 
 describe("frameAt", () => {
   it("returns frame 0 at elapsed 0", () => {
@@ -68,6 +90,29 @@ describe("frameAt", () => {
 
   it("clamps at the last frame for non-looping animations", () => {
     expect(frameAt(done, 2000)).toBe(3);
+  });
+
+  it("advances by per-frame durations, not by one rate", () => {
+    expect(frameAt(codexIdle, 0)).toBe(0);
+    expect(frameAt(codexIdle, 279)).toBe(0);
+    expect(frameAt(codexIdle, 280)).toBe(1);
+    expect(frameAt(codexIdle, 389)).toBe(1);
+    expect(frameAt(codexIdle, 390)).toBe(2);
+    expect(frameAt(codexIdle, 500)).toBe(3);
+    expect(frameAt(codexIdle, 640)).toBe(4);
+    expect(frameAt(codexIdle, 780)).toBe(5);
+    expect(frameAt(codexIdle, 1099)).toBe(5);
+    expect(frameAt(codexIdle, 1100)).toBe(0);
+  });
+});
+
+describe("durationMs", () => {
+  it("is Infinity for loops and the frame sum otherwise", () => {
+    expect(durationMs(codexIdle)).toBe(Infinity);
+    expect(durationMs({ ...codexIdle, loop: false })).toBe(1100);
+    expect(
+      durationMs({ name: "failed", row: 5, frames: 1, loop: false, frameMs: [1200] }),
+    ).toBe(1200);
   });
 });
 
@@ -167,8 +212,8 @@ describe("resolveSheetPath", () => {
 });
 
 describe("frameAt startCol", () => {
-  const swish: AnimationDef = { name: "swish", row: 0, frames: 2, fps: 2, loop: true, startCol: 1 };
-  const blink: AnimationDef = { name: "blink", row: 0, frames: 1, fps: 2, loop: false, startCol: 3 };
+  const swish: AnimationDef = { name: "swish", row: 0, frames: 2, frameMs: [500, 500], loop: true, startCol: 1 };
+  const blink: AnimationDef = { name: "blink", row: 0, frames: 1, frameMs: [500], loop: false, startCol: 3 };
   it("offsets loop columns by startCol", () => {
     expect(frameAt(swish, 0)).toBe(1); // frame 0 + startCol 1
     expect(frameAt(swish, 600)).toBe(2); // frame 1 + 1
@@ -182,12 +227,19 @@ describe("frameAt startCol", () => {
   it("clamps a real-shape one-shot (two frames + startCol)", () => {
     // pet.json 里 swish 的真实形状：row0、startCol 1、2 帧单次——超时钳到
     // 末帧（startCol 1 + frame 1 = 绝对列 2），不越界到 wave 行。
-    const swishOneShot: AnimationDef = { name: "swish", row: 0, frames: 2, fps: 3, loop: false, startCol: 1 };
+    const swishOneShot: AnimationDef = {
+      name: "swish",
+      row: 0,
+      frames: 2,
+      frameMs: Array(2).fill(1000 / 3),
+      loop: false,
+      startCol: 1,
+    };
     expect(frameAt(swishOneShot, 0)).toBe(1);
     expect(frameAt(swishOneShot, 10_000)).toBe(2);
   });
   it("defaults to 0 when startCol absent", () => {
-    expect(frameAt({ name: "idle", row: 0, frames: 4, fps: 3, loop: true }, 0)).toBe(0);
+    expect(frameAt({ name: "idle", row: 0, frames: 4, frameMs: Array(4).fill(1000 / 3), loop: true }, 0)).toBe(0);
   });
 });
 

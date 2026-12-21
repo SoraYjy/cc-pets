@@ -2,17 +2,41 @@ export interface AnimationDef {
   name: string;
   row: number;
   frames: number;
-  fps: number;
   loop: boolean;
+  /** 每帧时长（毫秒）。Codex 的 idle 行一圈里五种时长，一个帧率装不下；
+   * 清单里写 fps 的条目在载入时换成等长的 1000/fps。 */
+  frameMs: number[];
   /** 子帧动画起始列（缺省 0）：从行中段取帧（blink=row0 f3、swish=row0 f1-2）。
    * frameAt 返回绝对列号——调用点 offsetFor 与 alpha 蒙版（整图）直读即正确。 */
   startCol?: number;
+  /** 空闲时的微动候选（原生形象用；导入的 Codex 形象没有） */
+  micro?: boolean;
 }
 
 export function frameAt(anim: AnimationDef, elapsedMs: number): number {
-  const frame = Math.floor((elapsedMs / 1000) * anim.fps);
+  // 按累计时长找当前帧；elapsedMs 为负或 frameMs 异常时落在第 0 帧
+  let acc = 0;
+  let frame = 0;
+  for (let i = 0; i < anim.frames; i++) {
+    const ms = anim.frameMs[i];
+    if (ms === undefined || !(ms > 0)) break;
+    if (elapsedMs < acc + ms) {
+      frame = i;
+      break;
+    }
+    acc += ms;
+    frame = i + 1;
+  }
   const col = anim.loop ? frame % anim.frames : Math.min(frame, anim.frames - 1);
   return (anim.startCol ?? 0) + col;
+}
+
+/** 一次播放的总时长：循环的是 Infinity，否则是各帧时长之和 */
+export function durationMs(anim: AnimationDef): number {
+  if (anim.loop) return Infinity;
+  let total = 0;
+  for (let i = 0; i < anim.frames; i++) total += anim.frameMs[i] ?? 0;
+  return total;
 }
 
 // 帧去重判定（v1.2 Task 2 CPU 优化，纯函数）：prev 为 null 表示本链尚未写
@@ -151,8 +175,14 @@ export async function loadPet(baseUrl: string, petSkin?: string): Promise<Pet> {
     throw new Error(`Failed to load pet.json from ${baseUrl}: ${res.status}`);
   }
   const json = await res.json();
+  // 清单里的 fps 换成逐帧时长（任务 2 挪进 pet-manifest 的 normalizeAnims）
+  type JsonAnim = Omit<AnimationDef, "frameMs"> & { fps: number };
+  const anims: AnimationDef[] = (json.animations as JsonAnim[]).map(({ fps, ...a }) => ({
+    ...a,
+    frameMs: Array(a.frames).fill(1000 / fps),
+  }));
   return {
-    anims: json.animations,
+    anims,
     sheet: `${baseUrl}/${resolveSheetPath(json.skins, json.spritesheetPath, petSkin)}`,
   };
 }

@@ -27,6 +27,7 @@ import {
   cellTopWhitespace,
   decideCursorIgnore,
   decideHover,
+  durationMs,
   frameAt,
   loadPet,
   offsetFor,
@@ -263,7 +264,7 @@ function playAnimation(name: string): void {
     return;
   }
   const token = ++rafToken;
-  const durationMs = anim.loop ? Infinity : (anim.frames / anim.fps) * 1000;
+  const totalMs = durationMs(anim); // 循环 Infinity；单次 = 各帧时长之和
   let start: number | null = null;
   // 每条链一份判定基准，换动画/换肤（都经 playAnimation）自然重置——陈旧
   // 判定不可能跨链泄漏，首帧必写一次。见 shouldWriteFrame（sprite.ts）。
@@ -272,7 +273,7 @@ function playAnimation(name: string): void {
     if (!petEl || token !== rafToken) return; // superseded by a newer play
     if (start === null) start = now;
     const elapsed = now - start;
-    if (elapsed >= durationMs) {
+    if (elapsed >= totalMs) {
       playAnimation(baseOf()); // one-shot finished → base state
       return;
     }
