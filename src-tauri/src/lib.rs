@@ -7,8 +7,8 @@ mod app_menu;
 mod chat;
 mod cc_env;
 mod opener;
+mod pets;
 mod settings;
-mod skins;
 mod watcher;
 
 /// debug 日志设施。命令放子模块：crate 根模块里的 `#[tauri::command]` 会
@@ -97,6 +97,8 @@ pub fn run() {
             // 启动标记，时间线从这里对齐。
             debug_log::truncate();
             log_line("app started");
+            // 用户形象目录不存在就建一个空的：用户找得到往哪儿放形象包
+            pets::ensure_user_dir();
 
             // 管理全局状态：Task 7 的 command 从 State 取
             let poller_stop = Arc::new(AtomicBool::new(false));
@@ -150,7 +152,9 @@ pub fn run() {
             opener::open_external,
             settings::get_settings,
             settings::save_settings,
-            skins::get_skins
+            pets::list_pets,
+            pets::read_pet_sheet,
+            pets::open_pets_dir
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

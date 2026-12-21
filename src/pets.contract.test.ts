@@ -10,7 +10,7 @@ import defaultJson from "../pets/default/pet.json";
 import lynnJson from "../pets/lynn/pet.json";
 import { codexAnims } from "./codex-pets";
 import { normalizeAnims } from "./pet-manifest";
-import { pathJoin, readBytes, repoRoot } from "./regress/shell-runner.mjs";
+import { listFiles, pathJoin, readBytes, readFile, repoRoot } from "./regress/shell-runner.mjs";
 
 /** 迁移的决定（设计稿 8.2）。fps 4.5 × 6 帧与 fps 6 × 8 帧同为 1.33 秒一圈 */
 const NATIVE_TABLE = [
@@ -82,5 +82,19 @@ describe("built-in pets against the Codex tables", () => {
     expect(native.wave!.frameMs).toEqual(Array(4).fill(200));
     expect(native.swish!.frameMs).toEqual(Array(2).fill(1000 / 3));
     expect(native.blink!.frameMs).toEqual([500]);
+  });
+});
+
+describe("where pets come from", () => {
+  it("no runtime source path is left in the backend (K2)", () => {
+    // CI 出的包曾把 runner 上的源码路径烤进二进制，别的机器上换形象就失败。
+    // 内置形象现在编译进二进制（include_str!/include_bytes! 用的是相对源码文件的路径）。
+    const backend = pathJoin(repoRoot(), "src-tauri/src");
+    const files = listFiles(backend, [".rs"]);
+    expect(files.length).toBeGreaterThan(0);
+    expect(files.map((f) => f.slice(backend.length + 1))).not.toContain("skins.rs");
+    for (const file of files) {
+      expect(readFile(file), file.slice(backend.length + 1)).not.toContain("CARGO_MANIFEST_DIR");
+    }
   });
 });
