@@ -5,10 +5,12 @@ import {
   decideCursorIgnore,
   durationMs,
   frameAt,
+  cellClip,
   cellOffset,
   cellPointAt,
   fitForContent,
   insetOf,
+  sheetSize,
   shouldWriteFrame,
   type AnimationDef,
 } from "./sprite";
@@ -160,6 +162,8 @@ describe("fit", () => {
   it("insetOf", () => {
     expect(insetOf(1)).toEqual({ x: 0, y: 0 });
     expect(insetOf(0.5)).toEqual({ x: 48, y: 104 });
+    // 十进制下才整的比例不留浮点尾巴（192 × (1 − 0.8) / 2 算出来是 19.199999999999996）
+    expect(insetOf(0.8)).toEqual({ x: 19.2, y: 41.6 });
   });
   it("cellPointAt maps layer pixels back into the unscaled cell", () => {
     expect(cellPointAt(0, 0, 1)).toEqual({ x: 0, y: 0 });
@@ -185,6 +189,20 @@ describe("fit", () => {
     expect(cellOffset(0, 0, 0.5)).toBe("48px 104px");
     expect(cellOffset(1, 0, 0.5)).toBe("48px 0px");
     expect(cellOffset(0, 1, 0.5)).toBe("-48px 104px");
+    expect(cellOffset(0, 1, 0.8)).toBe("-134.4px 41.6px");
+    expect(cellOffset(4, 2, 0.847)).toBe("-310.56px -672.88px");
+  });
+  it("cellClip clips the layer to the scaled cell so no neighbour shows", () => {
+    // 缩小后格子只占层的底部中间；不裁的话，左右与上方的透明边带里会露出图上
+    // 相邻格子的边（真实形象包 Beanie、Boxcat 里都有）
+    expect(cellClip(1)).toBe("none");
+    expect(cellClip(0.8)).toBe("inset(41.6px 19.2px 0px)");
+  });
+  it("sheetSize", () => {
+    expect(sheetSize(9)).toBe("1536px 1872px");
+    expect(sheetSize(11)).toBe("1536px 2288px");
+    expect(sheetSize(9, 0.8)).toBe("1228.8px 1497.6px");
+    expect(sheetSize(17, 0.766)).toBe("1176.576px 2708.576px");
   });
   it("a bottom-anchored pet keeps at least 36px above its idle head (K9)", () => {
     for (let h = 1; h <= 208; h++) {

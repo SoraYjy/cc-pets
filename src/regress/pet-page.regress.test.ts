@@ -204,6 +204,10 @@ describe("pet page: each action on its row", () => {
     expect(await runner.eval<string>("return document.getElementById('pet').style.imageRendering")).toBe(
       "auto",
     );
+    // 层只画缩小后的那一格：左右与上方的透明边带里不露出图上相邻的格子
+    expect(await runner.eval<string>("return document.getElementById('pet').style.clipPath")).toBe(
+      `inset(${insetOf(fit).y}px ${insetOf(fit).x}px 0px)`,
+    );
     // 缩小后的格子贴底居中：待机（第 0 行，6 帧循环）某一格的位置 = 贴底偏移 − 该格左上角
     const idlePositions = Array.from({ length: 6 }, (_, col) => cellOffset(0, col, fit));
     expect(idlePositions[0]).toBe(`${insetOf(fit).x}px ${insetOf(fit).y}px`);

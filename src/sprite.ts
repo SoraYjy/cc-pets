@@ -107,11 +107,16 @@ const DEFAULT_CONTENT_H = 144;
 /** 内容高度不超过它的 1.1 倍就不缩 */
 const FIT_FREE_RATIO = 1.1;
 
+/** 留三位小数：再往后是浮点尾巴（192 × (1 − 0.8) / 2 算出来是 19.199999999999996） */
+function px(value: number): number {
+  return Math.round(value * 1000) / 1000;
+}
+
 /** 缩小后的格子贴底居中时，格子左上角在层里的位置 */
 export function insetOf(fit: number): { x: number; y: number } {
   return {
-    x: (FIT_CELL_W * (1 - fit)) / 2,
-    y: FIT_CELL_H * (1 - fit),
+    x: px((FIT_CELL_W * (1 - fit)) / 2),
+    y: px(FIT_CELL_H * (1 - fit)),
   };
 }
 
@@ -137,5 +142,20 @@ export function fitForContent(contentH: number): number {
 /** 把第 row 行第 col 列的格子画到层上时的 background-position */
 export function cellOffset(row: number, col: number, fit = 1): string {
   const inset = insetOf(fit);
-  return `${axisOffset(col * FIT_CELL_W * fit - inset.x)} ${axisOffset(row * FIT_CELL_H * fit - inset.y)}`;
+  return `${axisOffset(px(col * FIT_CELL_W * fit - inset.x))} ${axisOffset(px(row * FIT_CELL_H * fit - inset.y))}`;
+}
+
+/**
+ * 把层裁到缩小后的那一格（clip-path 的 inset：上 右 下，左边与右边同宽）。
+ * 不裁的话，层的左右与上方那圈透明边带里会露出图上相邻的格子。原尺寸就是 none。
+ */
+export function cellClip(fit = 1): string {
+  if (fit >= 1) return "none";
+  const inset = insetOf(fit);
+  return `inset(${axisOffset(-inset.y)} ${axisOffset(-inset.x)} 0px)`;
+}
+
+/** 一张 rows 行的图按 fit 缩小后的 background-size */
+export function sheetSize(rows: number, fit = 1): string {
+  return `${px(FIT_CELL_W * 8 * fit)}px ${px(rows * FIT_CELL_H * fit)}px`;
 }

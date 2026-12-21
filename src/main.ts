@@ -23,6 +23,7 @@ import {
 } from "./format";
 import { pushCapped, type ChatEntry } from "./history";
 import {
+  cellClip,
   cellOffset,
   cellPointAt,
   cellTopWhitespace,
@@ -31,6 +32,7 @@ import {
   fitForContent,
   frameAt,
   insetOf,
+  sheetSize,
   shouldWriteFrame,
   type AnimationDef,
 } from "./sprite";
@@ -1893,9 +1895,11 @@ async function mountPet(petId?: string): Promise<void> {
   petFit = fit;
   // 头顶留白随缩放折算：贴底偏移 + 格顶留白 × fit。拖拽贴顶读同一个数。
   cellHeadGapPx = insetOf(fit).y + cellTopWhitespace(alpha, SHEET_W, CELL_H, ALPHA_THRESHOLD) * fit;
-  el.style.backgroundSize = `${SHEET_W * fit}px ${rows * CELL_H * fit}px`;
+  el.style.backgroundSize = sheetSize(rows, fit);
   // 缩小过的图用平滑插值；原尺寸的像素图照旧保持硬边
   el.style.imageRendering = fit < 1 ? "auto" : "pixelated";
+  // 层只画缩小后的那一格：透明边带里不露出图上相邻的格子
+  el.style.clipPath = cellClip(fit);
   el.style.backgroundImage = `url(${url})`;
   if (sheetUrl !== null) URL.revokeObjectURL(sheetUrl);
   sheetUrl = url;
