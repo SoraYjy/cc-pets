@@ -301,10 +301,12 @@ pub fn run_poller<E>(
     let mut last_activity: std::collections::HashMap<String, String> =
         std::collections::HashMap::new();
     let mut prev_working: Option<bool> = None;
-    // sid → 本回合的失败记录：(原因, 记下的时刻)。三种情况作废（设计稿 7.6，
-    // 缺一种都会把下一个正常回合错标成失败）：被 turn-complete 取走；同一会话
-    // 出现中断；一轮扫描结束时，会话在本轮开头不是忙碌状态、且记录已经存活了
-    // 一个轮询间隔——接口报错后偶尔没有结束行，记录会跨回合留下来。
+    // sid → 本回合的失败记录：(原因, 记下的时刻)。四种情况作废（设计稿 7.6 的
+    // 三种，外加 2026-12 评审补的一种；缺一种都会把正常完成的回合错标成失败）：
+    // 被 turn-complete 取走；主线程出现 end_turn 文本行（报错之后重试成功，或
+    // 报错的回合没有结束行、用户开了新回合）；同一会话出现中断；一轮扫描结束时，
+    // 会话在本轮开头不是忙碌状态、且记录已经存活了一个轮询间隔——接口报错后
+    // 偶尔没有结束行，记录会跨回合留下来。
     let mut failure_marks: std::collections::HashMap<String, (&'static str, std::time::Instant)> =
         std::collections::HashMap::new();
 
@@ -425,14 +427,23 @@ pub fn run_poller<E>(
                 // （extract_activity 以 Value 为入参，纯函数契约）；行小、
                 // 2s tick 量级，双解析成本可忽略。有新 tool_use 才更新，
                 // 只 insert 不清空 → idle 后保留最后值。
-                if let Ok(v) = serde_json::from_str::<Value>(&line) {
-                    if let Some(a) = extract_activity(&v) {
+                let row = serde_json::from_str::<Value>(&line).ok();
+                if let Some(v) = row.as_ref() {
+                    if let Some(a) = extract_activity(v) {
                         last_activity.insert(sid.clone(), a);
                     }
                 }
+                // 子代理里的行不算主会话这一回合的收尾
+                let from_sidechain = row.as_ref().is_some_and(is_sidechain);
                 match parse_jsonl_line(&line) {
                     LineEvent::EndTurnText(s) => {
                         last_end_turn.insert(sid.clone(), s);
+                        // 主线程的助手给出了正常的收尾：这一回合不是以报错告终的
+                        // （报错之后重试成功、或报错的回合没有结束行而用户开了新
+                        // 回合），之前记下的失败作废
+                        if !from_sidechain {
+                            failure_marks.remove(sid);
+                        }
                     }
                     LineEvent::TurnDuration {
                         session_id,
@@ -1971,6 +1982,76 @@ mod poller_tests {
         stop_and_drain(&stop, &rx);
         assert_eq!(v["failed"], serde_json::Value::Null, "payload {v}");
         assert_eq!(v["summary"], json!("下一个回合"));
+    }
+
+    /// 一条主线程的 end_turn 文本行（没有 sessionId 以外的上下文也能解析）
+    const USER_PROMPT_LINE: &str = concat!(
+        r#"{"type":"user","isSidechain":false,"sessionId":"fs","#,
+        r#""message":{"role":"user","content":[{"type":"text","text":"继续"}]}}"#,
+        "\n",
+    );
+
+    #[test]
+    fn an_error_followed_by_a_normal_end_of_turn_is_not_a_failure() {
+        // 报错之后同一回合里重试成功：后面还有正常的 end_turn，回合以完成告终。
+        // 本机真实 transcript 的 38 条报错行里有一条是这样，另外 23 条干净的失败
+        // 回合在报错与结束行之间没有任何主线程行（2026-12 实测）。
+        let tmp = tempfile::tempdir().unwrap();
+        let pid = std::process::id();
+        let cwd = make_session(tmp.path(), pid, "fs", "t", "busy", now_ms(), "历史回合");
+        let (rx, stop) = spawn_poller(tmp.path());
+        wait_ticks(&rx, 2);
+        append_lines(tmp.path(), &cwd, "fs", API_ERROR_LINE);
+        wait_ticks(&rx, 2);
+        append_turn(tmp.path(), &cwd, "fs", "重试之后做完了", Some(3000));
+        let v = wait_turn_complete(&rx);
+        stop_and_drain(&stop, &rx);
+        assert_eq!(v["failed"], serde_json::Value::Null, "payload {v}");
+        assert_eq!(v["summary"], json!("重试之后做完了"));
+    }
+
+    #[test]
+    fn a_new_turn_after_one_that_ended_in_an_error_completes_normally() {
+        // 报错的回合没有结束行（实测 38 条里有 14 条），用户接着开新回合。会话一直
+        // 忙碌，「转空闲」那条清理帮不上忙，得靠新回合的 end_turn 把记录清掉。
+        let tmp = tempfile::tempdir().unwrap();
+        let pid = std::process::id();
+        let cwd = make_session(tmp.path(), pid, "fs", "t", "busy", now_ms(), "历史回合");
+        let (rx, stop) = spawn_poller(tmp.path());
+        wait_ticks(&rx, 2);
+        append_lines(tmp.path(), &cwd, "fs", API_ERROR_LINE);
+        wait_ticks(&rx, 2);
+        append_lines(tmp.path(), &cwd, "fs", USER_PROMPT_LINE);
+        append_turn(tmp.path(), &cwd, "fs", "下一个回合", Some(3000));
+        let v = wait_turn_complete(&rx);
+        stop_and_drain(&stop, &rx);
+        assert_eq!(v["failed"], serde_json::Value::Null, "payload {v}");
+    }
+
+    /// 子代理里的一条 end_turn 行：它的结论不是主会话这一回合的收尾
+    const SIDECHAIN_END_TURN_LINE: &str = concat!(
+        r#"{"type":"assistant","isSidechain":true,"sessionId":"fs","#,
+        r#""message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"子代理的结论"}]}}"#,
+        "\n",
+    );
+
+    #[test]
+    fn a_sub_agent_end_of_turn_does_not_clear_the_mark() {
+        // 报错与结束行之间夹了一条子代理的 end_turn：这一回合仍然是以报错告终的
+        let tmp = tempfile::tempdir().unwrap();
+        let pid = std::process::id();
+        let cwd = make_session(tmp.path(), pid, "fs", "t", "busy", now_ms(), "历史回合");
+        let (rx, stop) = spawn_poller(tmp.path());
+        wait_ticks(&rx, 2);
+        append_lines(
+            tmp.path(),
+            &cwd,
+            "fs",
+            &format!("{API_ERROR_LINE}{SIDECHAIN_END_TURN_LINE}{END_LINE}\n"),
+        );
+        let v = wait_turn_complete(&rx);
+        stop_and_drain(&stop, &rx);
+        assert_eq!(v["failed"], json!("api-error"), "payload {v}");
     }
 
     #[test]
