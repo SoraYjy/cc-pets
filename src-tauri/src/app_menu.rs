@@ -34,9 +34,11 @@ pub const SETTINGS_ACCELERATOR: &str = "CmdOrCtrl+,";
 /// 「设置…」菜单项 id（on_menu_event 派发键）。
 pub const ID_OPEN_SETTINGS: &str = "open-settings";
 
-/// 设置窗规格（plan Task 1）：内窗 360×420。
+/// 设置窗规格：内窗 360×500。高度 2026-12 从 420 加到 500——形象一栏多了「形象包放哪儿」
+/// 的说明与被拒的包那一行，420 时页面最下面一项要滚动才看得到（加说明之前就已经
+/// 超出 18 像素）。
 const SETTINGS_WIDTH: f64 = 360.0;
-const SETTINGS_HEIGHT: f64 = 420.0;
+const SETTINGS_HEIGHT: f64 = 500.0;
 
 /// 构建菜单并安装到应用，注册事件分发。setup 里调用一次。
 ///
@@ -88,7 +90,7 @@ pub fn install(app: &App) -> tauri::Result<()> {
 
 /// 设置窗口 open 语义（plan Task 1）：已存在 → unminimize + show + set_focus；
 /// 不存在 → `WebviewWindowBuilder` 创建（visible true，原生标题栏
-/// decorations、resizable false、标题「cc-pets 设置」、内窗 360×420），
+/// decorations、resizable false、标题「cc-pets 设置」、内窗 360×500），
 /// 创建成功后聚焦；创建失败记 debug 日志返回（不 panic——菜单点击不该
 /// 有崩应用路径）。
 ///

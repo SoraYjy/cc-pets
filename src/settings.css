@@ -1,9 +1,9 @@
 /* cc-pets 设置窗口样式（v1.3.x Task 2：四项设置控件）。
  *
- * 窗口为原生标题栏（decorations true, 360×420 内窗, 不可缩放），普通文档流
+ * 窗口为原生标题栏（decorations true, 360×500 内窗, 不可缩放），普通文档流
  * 页面，无 --win-alpha / theme-* 变体（原生窗自带系统底色）。芯片/滑杆控件
  * 家族自气泡 ⚙ 面板迁入，观感保持一致。结构契约见 settings.html
- * （#settings / .field / alpha·pet-zoom·skin-chips id）。
+ * （#settings / .field / alpha·pet-zoom·pet-chips id）。
  */
 
 * {
@@ -96,17 +96,45 @@ body {
   font-weight: 600;
 }
 
-/* 皮肤芯片组：复用 .chip 家族样式；容器可换行——皮肤数随导入增长，不像
-   主题芯片固定三枚，所以不平均拉伸（flex:none + 允许 wrap）。 */
-.skin-chips {
+/* 形象芯片组：复用 .chip 家族样式；容器可换行——导入几个形象就有几枚，
+   不像主题芯片固定三枚，所以不平均拉伸（flex:none + 允许 wrap）。 */
+.pet-chips {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
 }
 
-.skin-chips .chip {
+.pet-chips .chip {
   flex: none;
   min-width: 3em;
+}
+
+/* 「形象包放哪儿」的说明，句末跟着「打开形象目录」。提示比别的长，行高放宽一点 */
+.pet-import-hint {
+  line-height: 1.6;
+}
+
+/* 句子里的按钮：看着是链接，按下去没有边框和底色 */
+.link-button {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.link-button:hover,
+.link-button:focus-visible {
+  opacity: 1;
+}
+
+/* 被拒的包：可能有好几个，原因也长，允许换行；目录名与原因都不许把窗口撑宽 */
+.pets-rejected {
+  margin: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 /* 滑杆 + 数值：数值右对齐、等宽数字防抖动 */

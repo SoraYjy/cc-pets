@@ -10,8 +10,9 @@
   <body>
     <main id="settings">
       <!-- v1.3.x Task 2：四项设置控件完整迁入（自气泡 ⚙ 面板）。DOM id 接线
-           契约：alpha / alpha-value / pet-zoom / pet-zoom-value / skin-chips；
-           风格芯片以 .style-chips .chip[data-style] 寻址。 -->
+           契约：alpha / alpha-value / pet-zoom / pet-zoom-value / pet-chips
+           / pets-rejected / open-pets-dir；风格芯片以 .style-chips .chip[data-style]
+           寻址。 -->
       <section id="settings-fields">
         <div class="field">
           <span class="field-label">聊天窗风格</span>
@@ -29,9 +30,11 @@
           </span>
         </label>
         <div class="field">
-          <span class="field-label">助手皮肤</span>
-          <!-- 皮肤芯片由 settings.ts 从 get_skins（pet.json skins 映射）渲染 -->
-          <div class="skin-chips" id="skin-chips" role="group" aria-label="助手皮肤"></div>
+          <span class="field-label">助手形象</span>
+          <!-- 形象芯片由 settings.ts 从形象目录（Rust 的 list_pets）渲染 -->
+          <div class="pet-chips" id="pet-chips" role="group" aria-label="助手形象"></div>
+          <span class="field-hint pet-import-hint">把形象包（含 pet.json 和图片的文件夹）放进 ~/.cc-pets/pets/，重新打开本窗口即可看到。<button id="open-pets-dir" type="button" class="link-button">打开形象目录</button></span>
+          <p id="pets-rejected" class="field-hint pets-rejected" hidden></p>
         </div>
         <label class="field">
           <span class="field-label">助手大小</span>

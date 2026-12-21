@@ -6,16 +6,23 @@
 // hide/show 不重载页面。
 //
 // 数据流（单向广播）：本窗改动 → save_settings（持久化全四项）+ 对应事件：
-// - 皮肤        → skin-changed {skinId}        （pet 窗重载精灵，即时换肤）
+// - 形象        → pet-changed {petId}          （pet 窗换形象，即时生效）
 // - 大小        → pet-zoom-changed {zoom}      （pet 窗实时缩放+命中映射）
 // - 风格/透明度 → chat-appearance-changed {style, opacity}（chat 窗应用，
 //   v1.3.x 新增事件——四项设置 UI 已自气泡 ⚙ 面板迁入本窗）
-// 反向：本窗不监听任何回传；每次显示（重获焦点）时重新 get_settings 刷新
-// 控件，防止 hide/show 不重载页面导致的滞后显示。
+// 反向：本窗不监听任何回传；每次显示（重获焦点）时重新 get_settings、重新
+// list_pets 刷新控件，防止 hide/show 不重载页面导致的滞后显示——放进形象目录
+// 的新包因此不用重启应用。
+//
+// 形象列表（2026-12 形象格式对齐 Codex Pets）来自 Rust 的形象目录
+// （src-tauri/src/pets.rs）：内置在前、其余按显示名；没过校验的包连同原因列在
+// 芯片下面。
 
 import { invoke } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { orderPets, rejectedLine } from "./pet-list";
+import type { PetInfo, PetsPayload, RejectedPack } from "./pet-manifest";
 import {
   clampOpacity,
   clampPetZoom,
@@ -39,21 +46,12 @@ export interface Settings {
   claudeChatLauncher?: string;
 }
 
-// get_skins payload（src-tauri/src/skins.rs）：pet.json skins 映射，
-// id（= settings.petSkin 值）→ { spritesheetPath, displayName }。
-// 照搬 chat ⚙ 面板既有做法（get_skins 拉取，displayName 渲染芯片），
-// 当前 pet.json 实际只有两枚（像素猫/lynn），不新增动态拉取机制。
-interface SkinDefPayload {
-  spritesheetPath: string;
-  displayName: string;
-}
-
-type SkinsPayload = Record<string, SkinDefPayload>;
-
 const styleChips = Array.from(
   document.querySelectorAll<HTMLButtonElement>(".style-chips .chip"),
 );
-const skinChipsEl = document.getElementById("skin-chips") as HTMLElement;
+const petChipsEl = document.getElementById("pet-chips") as HTMLElement;
+const petsRejectedEl = document.getElementById("pets-rejected") as HTMLElement;
+const openPetsDirButton = document.getElementById("open-pets-dir") as HTMLButtonElement;
 const alphaRange = document.getElementById("alpha") as HTMLInputElement;
 const alphaValue = document.getElementById("alpha-value") as HTMLElement;
 const petZoomRange = document.getElementById("pet-zoom") as HTMLInputElement;
@@ -69,21 +67,21 @@ function logLine(text: string): void {
 
 let currentStyle: ThemeStyle = "c";
 let currentOpacity = 0.92;
-let currentSkin = "default";
+/** 选中的形象 id（设置里落盘的字段名还是 petSkin） */
+let currentPet = "default";
 let currentPetZoom = 1.0;
 let currentClaudeDataDir = "";
 let currentClaudeChatLauncher = "";
 
-// get_skins 结果缓存（终审 Nit-2）：applySettingsToControls 校验 petSkin
-// 可用性用。get_skins 与 get_settings 到达顺序不定——启动路径只在
-// get_skins.then 里校验一次，晚到的 get_settings 若带回手改的非法 petSkin
-// 会出现「芯片无高亮」；缓存到位后任何一次回填都做可用性兜底。
-let skinsCache: SkinsPayload | null = null;
+// 形象列表的缓存：applySettingsToControls 校验选中的 id 可用性用。list_pets 与
+// get_settings 到达顺序不定——两边的回调都做一次校验，谁后到谁兜底，不会出现
+// 「芯片无高亮」。
+let petsCache: PetInfo[] | null = null;
 
-// petSkin 可用性兜底：集合未知（get_skins 未到）或为空时不判；不在集内 →
+// 选中 id 的可用性兜底：列表未知（list_pets 未到）或为空时不判；不在列表里 →
 // 回 default（Rust 侧刻意不校验可用性，见 settings.rs）。
-function resolveAvailableSkin(id: string): string {
-  if (skinsCache && Object.keys(skinsCache).length > 0 && !skinsCache[id]) {
+function resolveAvailablePet(id: string): string {
+  if (petsCache && petsCache.length > 0 && !petsCache.some((p) => p.id === id)) {
     return "default";
   }
   return id;
@@ -95,9 +93,9 @@ function syncStyleChips(): void {
   }
 }
 
-function syncSkinChips(): void {
-  for (const chip of skinChipsEl.querySelectorAll<HTMLButtonElement>(".chip")) {
-    chip.classList.toggle("active", chip.dataset.skin === currentSkin);
+function syncPetChips(): void {
+  for (const chip of petChipsEl.querySelectorAll<HTMLButtonElement>(".chip")) {
+    chip.classList.toggle("active", chip.dataset.pet === currentPet);
   }
 }
 
@@ -107,7 +105,7 @@ function applySettingsToControls(s: Settings): void {
   currentStyle = normalizeStyle(s.style);
   currentOpacity = clampOpacity(s.opacity);
   currentPetZoom = clampPetZoom(s.pet_zoom);
-  currentSkin = resolveAvailableSkin(normalizePetSkin(s.petSkin));
+  currentPet = resolveAvailablePet(normalizePetSkin(s.petSkin));
   alphaRange.value = String(currentOpacity);
   alphaValue.textContent = String(currentOpacity);
   petZoomRange.value = String(currentPetZoom);
@@ -119,7 +117,7 @@ function applySettingsToControls(s: Settings): void {
   claudeDataDirInput.value = currentClaudeDataDir;
   claudeChatLauncherInput.value = currentClaudeChatLauncher;
   syncStyleChips();
-  syncSkinChips();
+  syncPetChips();
 }
 
 // 读失败时的兜底展示（= settings.rs 默认值），窗口不空着打开。
@@ -138,7 +136,7 @@ function saveSettings(): void {
   invoke("save_settings", {
     style: currentStyle,
     opacity: currentOpacity,
-    petSkin: currentSkin,
+    petSkin: currentPet,
     petZoom: currentPetZoom,
     claudeDataDir: currentClaudeDataDir.trim() ? currentClaudeDataDir.trim() : null,
     claudeChatLauncher: currentClaudeChatLauncher.trim()
@@ -209,55 +207,83 @@ claudeChatLauncherInput.addEventListener("change", () => {
   saveSettings();
 });
 
-// ===== 皮肤芯片（照搬 chat ⚙ 既有链路）=====
+// ===== 形象芯片 =====
 
-// 点选皮肤：本地态更新 + save（持久化 petSkin）+ 全局广播 skin-changed——
-// pet 窗监听后重新 loadPet 并重启精灵动画，换肤即时生效、无需重启。
-function selectSkin(id: string): void {
-  if (id === currentSkin) return;
-  currentSkin = id;
-  syncSkinChips();
+// 点选形象：本地态更新 + save（持久化 petSkin）+ 全局广播 pet-changed——pet 窗
+// 监听后向形象目录重新取这一只，换形象即时生效、无需重启。
+function selectPet(id: string): void {
+  if (id === currentPet) return;
+  currentPet = id;
+  syncPetChips();
   saveSettings();
-  void emit("skin-changed", { skinId: id }).catch((err: unknown) => {
-    console.error("skin-changed emit failed:", err);
-    logLine(`[settings] skin-changed emit failed: ${String(err)}`);
+  void emit("pet-changed", { petId: id }).catch((err: unknown) => {
+    console.error("pet-changed emit failed:", err);
+    logLine(`[settings] pet-changed emit failed: ${String(err)}`);
   });
 }
 
-// 芯片从 get_skins 动态渲染；displayName 取 pet.json skins 映射，空则退回 id。
-function renderSkinChips(skins: SkinsPayload): void {
-  skinChipsEl.textContent = "";
-  for (const [id, def] of Object.entries(skins)) {
+// 芯片从形象目录渲染：内置在前、其余按显示名（顺序在 pet-list.ts）；文字用
+// displayName，空则退回 id。
+function renderPetChips(pets: PetInfo[]): void {
+  petChipsEl.textContent = "";
+  for (const pet of orderPets(pets)) {
     const chip = document.createElement("button");
     chip.type = "button";
     chip.className = "chip";
-    chip.dataset.skin = id;
-    chip.textContent = def.displayName || id;
-    chip.addEventListener("click", () => selectSkin(id));
-    skinChipsEl.appendChild(chip);
+    chip.dataset.pet = pet.id;
+    chip.textContent = pet.displayName || pet.id;
+    chip.addEventListener("click", () => selectPet(pet.id));
+    petChipsEl.appendChild(chip);
   }
-  syncSkinChips();
+  syncPetChips();
 }
 
-void invoke<SkinsPayload>("get_skins")
-  .then((skins) => {
-    skinsCache = skins; // 供 applySettingsToControls 做可用性兜底（Nit-2）
-    // 可用集在前端判断：settings 里的 petSkin 若不在 skins 集 → 回 default
-    //（Rust 侧刻意不校验，见 settings.rs）。此分支兜「get_settings 先到、
-    // 当时缓存未建立」的顺序；skins 后到时当前选中值在这里复查。
-    if (Object.keys(skins).length > 0 && !skins[currentSkin]) {
-      currentSkin = "default";
+// 没过校验的包列成一行；没有被拒的包这一行不显示。
+function renderRejected(rejected: RejectedPack[]): void {
+  const line = rejectedLine(rejected);
+  petsRejectedEl.textContent = line;
+  petsRejectedEl.hidden = line === "";
+}
+
+// 读形象目录：渲染芯片与被拒的包。选中的 id 不在列表里（那只被删了或没过
+// 校验）就回 default——这一步兜「get_settings 先到、当时列表还没到」的顺序。
+async function loadPets(): Promise<void> {
+  try {
+    const { pets, rejected } = await invoke<PetsPayload>("list_pets");
+    petsCache = pets;
+    if (pets.length > 0 && !pets.some((p) => p.id === currentPet)) {
+      currentPet = "default";
     }
-    renderSkinChips(skins);
-  })
-  .catch((err: unknown) => {
-    // get_skins 失败（pet.json 读不出）：退一枚 default 芯片，面板仍可用。
-    console.error("get_skins failed:", err);
-    logLine(`[settings] get_skins failed: ${String(err)}`);
-    renderSkinChips({
-      default: { spritesheetPath: "spritesheet.png", displayName: "默认" },
-    });
+    renderPetChips(pets);
+    renderRejected(rejected);
+  } catch (err) {
+    // list_pets 失败：退一枚「默认」芯片，面板其余部分照常可用。
+    console.error("list_pets failed:", err);
+    logLine(`[settings] list_pets failed: ${String(err)}`);
+    petsCache = null;
+    renderPetChips([FALLBACK_PET]);
+    renderRejected([]);
+  }
+}
+
+/** list_pets 读不出来时唯一的那枚芯片：内置形象永远在（编译在二进制里） */
+const FALLBACK_PET: PetInfo = {
+  id: "default",
+  displayName: "默认",
+  builtin: true,
+  sheetType: "image/png",
+  spriteVersionNumber: 1,
+  animations: null,
+};
+
+// 「打开形象目录」：在访达里打开 ~/.cc-pets/pets/。失败只写日志——这一行提示
+// 里已经写着路径。
+openPetsDirButton.addEventListener("click", () => {
+  invoke("open_pets_dir").catch((err: unknown) => {
+    console.error("open_pets_dir failed:", err);
+    logLine(`[settings] open_pets_dir failed: ${String(err)}`);
   });
+});
 
 // ===== 载入与 show 后重读 =====
 
@@ -266,6 +292,12 @@ void invoke<SkinsPayload>("get_skins")
 // 创建时机的 focused=true 事件先于本监听注册（chat.ts 同款踩坑），所以启动
 // 仍走显式载入；监听只负责后续轮次。
 async function reloadSettings(): Promise<void> {
+  // 形象列表与设置各读各的、各管各的失败；两边到了之后选中值都对得上
+  // （applySettingsToControls 与 loadPets 各校验一次）。
+  await Promise.all([reloadStoredSettings(), loadPets()]);
+}
+
+async function reloadStoredSettings(): Promise<void> {
   try {
     applySettingsToControls(await invoke<Settings>("get_settings"));
   } catch (err) {

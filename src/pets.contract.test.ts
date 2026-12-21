@@ -94,18 +94,16 @@ describe("the 4-row sheet is gone", () => {
     expect(() => readBytes(pathJoin(repoRoot(), "assets/pet/pet.json"))).toThrow();
   });
 
-  // 还在旧路径上的页面源码：设置窗口要到它自己那一轮（改读形象目录）才换，
-  // 换完把这张表清空
-  const STILL_ON_THE_OLD_PATH = new Set(["src/settings.html", "src/settings.ts"]);
-
   it("no page source still takes the old path", () => {
+    // src 下的脚本、页面与样式，加上根目录那几个页面的入口文件
     const root = repoRoot();
     const src = pathJoin(root, "src");
     const self = pathJoin(src, "pets.contract.test.ts");
-    for (const file of listFiles(src, [".ts", ".html", ".css"])) {
+    const pages = ["index.html", "chat.html", "sessions.html", "settings.html", "taskcard.html"];
+    const files = [...listFiles(src, [".ts", ".html", ".css"]), ...pages.map((f) => pathJoin(root, f))];
+    for (const file of files) {
       if (file === self) continue;
       const name = file.slice(root.length + 1);
-      if (STILL_ON_THE_OLD_PATH.has(name)) continue;
       const text = readFile(file);
       for (const word of OLD) {
         expect(text, `${name} still mentions ${word}`).not.toContain(word);

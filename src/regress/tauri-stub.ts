@@ -92,6 +92,18 @@ export const TAURI_STUB = String.raw`
 })();
 `;
 
+// 页面专用的应答怎么接到桩上。用到它的那段脚本先定义好 base、answers、NOT_HERE
+// 三个变量（同在各自的外层函数里）。
+const ANSWERS_WRAPPER = String.raw`
+  window.__TAURI_INTERNALS__.invoke = function (cmd, args) {
+    if (!Object.prototype.hasOwnProperty.call(answers, cmd)) return base(cmd, args);
+    var value = answers[cmd](args || {});
+    if (value === NOT_HERE) return base(cmd, args);
+    window.__regress.calls.push(cmd);
+    return Promise.resolve(value);
+  };
+`;
+
 // 助手主页面专用的应答（2026-12 形象格式对齐 Codex Pets）。不动上面那份白名单——
 // 别的页面照旧把它当守卫；这一页多出来的命令在这里接住，记进 calls，
 // 白名单之外的命令仍然进 unexpected。
@@ -183,17 +195,53 @@ const PET_PAGE_ANSWERS = String.raw`
     "plugin:notification|is_permission_granted": function () { return false; },
     "plugin:notification|request_permission": function () { return "denied"; }
   };
-  window.__TAURI_INTERNALS__.invoke = function (cmd, args) {
-    if (!Object.prototype.hasOwnProperty.call(answers, cmd)) return base(cmd, args);
-    var value = answers[cmd](args || {});
-    if (value === NOT_HERE) return base(cmd, args);
-    window.__regress.calls.push(cmd);
-    return Promise.resolve(value);
-  };
+${ANSWERS_WRAPPER}
 })();
 `;
 
 /** 助手主页面用的桩：`petId` 是设置里选中的形象 id。 */
 export function petPageStub(petId = "default"): string {
   return `window.__REGRESS_PET__ = ${JSON.stringify(petId)};\n${TAURI_STUB}\n${PET_PAGE_ANSWERS}`;
+}
+
+// 设置窗口专用的应答。`window.__REGRESS_PET__` 是设置里选中的形象 id。
+// save_settings 的入参与 open_pets_dir 的调用次数记在 __regress 上，供断言。
+const SETTINGS_PAGE_ANSWERS = String.raw`
+(function () {
+  var base = window.__TAURI_INTERNALS__.invoke;
+  var NOT_HERE = {};
+  window.__regress.debugLines = [];
+  window.__regress.saved = [];
+  window.__regress.openedPetsDir = 0;
+  var answers = {
+    "get_settings": function () {
+      return { style: "c", opacity: 0.92, petSkin: window.__REGRESS_PET__ || "default", pet_zoom: 1 };
+    },
+    "save_settings": function (args) {
+      window.__regress.saved.push(args);
+      return null;
+    },
+    // 形象目录（真机上由 Rust 给）：与助手页同一个来源
+    "list_pets": function () {
+      return fetch("/__regress_pets/index.json").then(function (r) {
+        if (!r.ok) throw new Error("regress stub: list_pets " + r.status);
+        return r.json();
+      });
+    },
+    "open_pets_dir": function () {
+      window.__regress.openedPetsDir++;
+      return null;
+    },
+    "append_debug": function (args) {
+      window.__regress.debugLines.push(args.line);
+      return null;
+    }
+  };
+${ANSWERS_WRAPPER}
+})();
+`;
+
+/** 设置窗口用的桩：`petId` 是设置里选中的形象 id。 */
+export function settingsPageStub(petId = "default"): string {
+  return `window.__REGRESS_PET__ = ${JSON.stringify(petId)};\n${TAURI_STUB}\n${SETTINGS_PAGE_ANSWERS}`;
 }
