@@ -91,3 +91,69 @@ export const TAURI_STUB = String.raw`
   };
 })();
 `;
+
+// 助手主页面专用的应答（2026-12 形象格式对齐 Codex Pets）。不动上面那份白名单——
+// 别的页面照旧把它当守卫；这一页多出来的命令在这里接住，记进 calls，
+// 白名单之外的命令仍然进 unexpected。
+//
+// `window.__REGRESS_PET__` 是设置里选中的形象 id：桩的 get_settings 照它回。
+const PET_PAGE_ANSWERS = String.raw`
+(function () {
+  var base = window.__TAURI_INTERNALS__.invoke;
+  var settings = function () {
+    return { style: "c", opacity: 0.92, petSkin: window.__REGRESS_PET__ || "default", pet_zoom: 1 };
+  };
+  // 这页造出来的窗口标签，按先后。真实后端的 get_all_windows 回全部窗口的
+  // 标签（助手窗自己也在内），造出来的窗口从下一次查询起就在里面。
+  //
+  // 别改回恒回 []：@tauri-apps/api 的构造函数在 create_webview_window 应答后
+  // 自己派发 tauri://created，页面收到就再跑一轮决策去 getByLabel；查不到就
+  // 再造一个，圈里的应答又都是立刻兑现的，页面就再也回不到事件循环了
+  // （执行器只能报「停摆」）。
+  var created = [];
+  var ownLabel = window.__REGRESS_LABEL__ || "pet";
+  // 应答只认某个窗口时回它：别的窗口问过来仍按白名单之外处理，进 unexpected
+  var NOT_HERE = {};
+  var answers = {
+    "get_settings": settings,
+    // 日志行：收下就算写过了
+    "append_debug": function () { return null; },
+    "plugin:window|set_ignore_cursor_events": function () { return null; },
+    "plugin:window|get_all_windows": function () {
+      return [ownLabel].concat(created);
+    },
+    // 探不到显示器：页面走「无显示器」那条放置分支（放置本身另有 L1 钉）
+    "plugin:window|current_monitor": function () { return null; },
+    // 新窗口一律造得出来，记进窗口列表
+    "plugin:webview|create_webview_window": function (args) {
+      // @tauri-apps/api 2.12 把窗口配置整体放在 options 里，标签在 options.label
+      var label = args.options && args.options.label;
+      if (label && created.indexOf(label) === -1) created.push(label);
+      return null;
+    },
+    // 助手窗 288×312 逻辑，scale_factor 的应答是 2 → 物理尺寸翻倍
+    "plugin:window|outer_size": function (args) {
+      if (args.label !== ownLabel) return NOT_HERE;
+      return { width: 576, height: 624 };
+    },
+    // 置顶与挪位置：助手窗和任务卡窗在真机上都做得到
+    "plugin:window|set_always_on_top": function () { return null; },
+    "plugin:window|set_position": function () { return null; },
+    // 系统通知：没授权、也申请不到
+    "plugin:notification|is_permission_granted": function () { return false; },
+    "plugin:notification|request_permission": function () { return "denied"; }
+  };
+  window.__TAURI_INTERNALS__.invoke = function (cmd, args) {
+    if (!Object.prototype.hasOwnProperty.call(answers, cmd)) return base(cmd, args);
+    var value = answers[cmd](args || {});
+    if (value === NOT_HERE) return base(cmd, args);
+    window.__regress.calls.push(cmd);
+    return Promise.resolve(value);
+  };
+})();
+`;
+
+/** 助手主页面用的桩：`petId` 是设置里选中的形象 id。 */
+export function petPageStub(petId = "default"): string {
+  return `window.__REGRESS_PET__ = ${JSON.stringify(petId)};\n${TAURI_STUB}\n${PET_PAGE_ANSWERS}`;
+}
