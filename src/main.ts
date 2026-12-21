@@ -42,6 +42,7 @@ import {
   normalizeAnims,
   rowHasPixels,
   withFallbacks,
+  type PetInfo,
   type PetsPayload,
 } from "./pet-manifest";
 import {
@@ -1829,55 +1830,33 @@ function ensurePetElement(): HTMLDivElement {
   return el;
 }
 
-// 这一只挂不上：改挂 default，原因写进调试日志。连 default 都挂不上时屏幕上
-// 只能留着原来那只（启动时就是空的），同样写明原因。
-function fallBackToDefault(petId: string | undefined, reason: string): Promise<void> {
-  if (petId === DEFAULT_PET_ID) {
-    showDebug(`pet "default" cannot be shown (${reason})`);
-    return Promise.resolve();
-  }
-  showDebug(`pet "${petId ?? ""}" cannot be shown (${reason}); using "default"`);
-  return mountPet(DEFAULT_PET_ID);
-}
+// 一次挂载的三种结局：画上了；已经被更新的一次挂载盖过去（什么都不做）；挂不上，带原因
+type MountOutcome = "shown" | "superseded" | { reason: string };
 
-// 向形象目录（Rust）要一只形象并挂上：启动与每次换形象都从这里过。
-// 列表 → 选中的那只（不在列表里就回落）→ 图片字节 → 解码 → 量比例、判空行
-// → 最后一步才把状态与样式一次换齐。
-async function mountPet(petId?: string): Promise<void> {
-  const token = ++mountToken;
-  const { pets } = await invoke<PetsPayload>("list_pets");
-  if (token !== mountToken) return;
-  // 没有选中（设置读不出来）就是 default
-  const wanted = petId || DEFAULT_PET_ID;
-  const pet = pets.find((p) => p.id === wanted);
-  if (!pet) {
-    return fallBackToDefault(wanted, "it is not in the pet directory");
-  }
+// 向形象目录要一只形象的图并画上：图片字节 → 解码 → 量比例、判空行 → 最后一步
+// 才把状态与样式一次换齐（半新半旧的一帧不会上屏）。
+async function showPet(pet: PetInfo, token: number): Promise<MountOutcome> {
   let bytes: ArrayBuffer;
   try {
     bytes = await invoke<ArrayBuffer>("read_pet_sheet", { id: pet.id });
   } catch (err) {
-    // 已经被更新的一次挂载盖过去：这次失败不回落，否则回落会再把新的那一次盖掉
-    if (token !== mountToken) return;
-    return fallBackToDefault(pet.id, `its sheet cannot be read: ${errorText(err)}`);
+    return token !== mountToken
+      ? "superseded"
+      : { reason: `its sheet cannot be read: ${errorText(err)}` };
   }
-  if (token !== mountToken) return;
+  if (token !== mountToken) return "superseded";
 
   const rows = codexRows(pet.spriteVersionNumber);
   // 动画表：自有形象写在清单里；导入的 Codex 形象没有，按版本生成
   const table = pet.animations ? normalizeAnims(pet.animations) : codexAnims(pet.spriteVersionNumber);
   const alpha = await loadAlphaMask(new Blob([bytes], { type: pet.sheetType }), rows);
-  if (token !== mountToken) return;
-  if (!alpha) {
-    return fallBackToDefault(pet.id, "its sheet cannot be decoded");
-  }
+  if (token !== mountToken) return "superseded";
+  if (!alpha) return { reason: "its sheet cannot be decoded" };
 
   // 空行兜底（设计稿 7.3）：所选的行在图上是空的，动作退到相近的行或干脆不播
   const usable = withFallbacks(table, rowHasPixels(alpha, SHEET_W, rows, ALPHA_THRESHOLD));
   const idle = usable.find((a) => a.name === "idle");
-  if (!idle) {
-    return fallBackToDefault(pet.id, "the idle row of its sheet is empty");
-  }
+  if (!idle) return { reason: "the idle row of its sheet is empty" };
 
   // 缩放（设计稿 7.2）：idle 的内容高过默认形象的 1.1 倍就等比缩到默认高度，
   // 格子贴底居中。像素猫自己量出来是 144，所以内置形象不缩。
@@ -1885,7 +1864,7 @@ async function mountPet(petId?: string): Promise<void> {
     contentHeightOf(alpha, SHEET_W, idle.row, idle.startCol ?? 0, idle.frames, ALPHA_THRESHOLD),
   );
 
-  // —— 以下不再有 await：状态与样式一次换齐，屏幕上不会出现半新半旧的一帧 ——
+  // —— 以下不再有 await：状态与样式一次换齐 ——
   const url = URL.createObjectURL(new Blob([bytes], { type: pet.sheetType }));
   const el = ensurePetElement();
   anims = usable;
@@ -1908,6 +1887,43 @@ async function mountPet(petId?: string): Promise<void> {
   startMicroPoll(); // 微动心跳上线（幂等）
   startCursorPoll(); // 蒙版就绪，命中轮询上线（幂等）
   playAnimation(baseOf()); // 重启精灵动画（换形象即时生效）
+  return "shown";
+}
+
+// 挂载的候选顺序：选中的那只 → default → 列表里的其余形象。default 也要有候补：
+// 用户目录里同名的包会替换内置的 default，它在 Rust 那边过了校验、到这里却可能
+// 读不出图、解不出来、idle 行是空的，那时内置那一只已经取不到了。
+function mountCandidates(pets: PetInfo[], wanted: string): string[] {
+  return [wanted, DEFAULT_PET_ID, ...pets.map((p) => p.id)].filter(
+    (id, i, all) => all.indexOf(id) === i,
+  );
+}
+
+// 向形象目录（Rust）要一只形象并挂上：启动与每次换形象都从这里过。一只挂不上
+// 就换候选里的下一只，每只的原因都写进调试日志；全都挂不上时屏幕上留着原来
+// 那只（启动时就是空的）。
+async function mountPet(petId?: string): Promise<void> {
+  const token = ++mountToken;
+  const { pets } = await invoke<PetsPayload>("list_pets");
+  if (token !== mountToken) return;
+  // 没有选中（设置读不出来）就是 default
+  const candidates = mountCandidates(pets, petId || DEFAULT_PET_ID);
+  for (const [i, id] of candidates.entries()) {
+    const pet = pets.find((p) => p.id === id);
+    const outcome: MountOutcome = pet
+      ? await showPet(pet, token)
+      : { reason: "it is not in the pet directory" };
+    if (typeof outcome === "string") return; // shown 或 superseded
+    const next = candidates
+      .slice(i + 1)
+      .find((later) => pets.some((p) => p.id === later));
+    showDebug(
+      next === undefined
+        ? `pet "${id}" cannot be shown (${outcome.reason})`
+        : `pet "${id}" cannot be shown (${outcome.reason}); using "${next}"`,
+    );
+  }
+  showDebug("no pet can be shown; the window is left as it was");
 }
 
 setupGlobalErrorHooks();

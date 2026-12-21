@@ -50,13 +50,16 @@ const ROW_BODY = `
   var y = parseFloat(p.style.backgroundPosition.split(" ")[1]);
   var row = Math.round(-y / ${ROW_PX});`;
 
-/** 加载助手页，等形象挂上（图片字节来自 Rust，背景图是一个 blob: 地址），再确认窗口可见 */
-async function loadPetPage(petId: string): Promise<void> {
+/**
+ * 加载助手页，等形象挂上（图片字节来自 Rust，背景图是一个 blob: 地址），再确认窗口可见。
+ * `extraStub` 接在桩后面、页面脚本之前执行：要在页面第一次挂载之前就改掉应答时用它。
+ */
+async function loadPetPage(petId: string, extraStub = ""): Promise<void> {
   await runner.load(`${vite.url}index.html`, {
     width: 288,
     height: 312,
     label: "pet",
-    stub: petPageStub(petId),
+    stub: petPageStub(petId) + "\n" + extraStub,
   });
   await waitFor(
     runner,
@@ -249,6 +252,63 @@ describe("pet page: each action on its row", () => {
     await parkCursor(144, 150, true); // 上面的透明边带
     await parkCursor(144, 260, false);
     await parkCursor(200, 260, true); // 右边的透明边带
+  }, PAGE_TIMEOUT_MS);
+
+  // 用户目录里同名的包会替换内置的 default。它在 Rust 那边过了校验、到这里却挂不上时，
+  // 内置那一只已经取不到了——窗口不能因此空着，换列表里的下一只。
+  it.each([
+    ["its sheet cannot be read", "no such file", "reject"],
+    ["the idle row of its sheet is empty", "", "empty"],
+  ])(
+    "when default itself cannot be shown (%s), the window takes the next pet",
+    async (reason, detail, mode) => {
+      const breakDefault = `
+        (function () {
+          var inv = window.__TAURI_INTERNALS__.invoke;
+          window.__TAURI_INTERNALS__.invoke = function (cmd, args) {
+            if (cmd !== "read_pet_sheet" || args.id !== "default") return inv(cmd, args);
+            ${mode === "reject" ? 'return Promise.reject("no such file");' : ""}
+            var c = document.createElement("canvas");
+            c.width = 1536;
+            c.height = 1872;
+            return fetch(c.toDataURL("image/png")).then(function (r) { return r.arrayBuffer(); });
+          };
+        })();`;
+      await loadPetPage("default", breakDefault);
+      await waitRow(0);
+      expect(await backgroundSize()).toBe("1536px 1872px");
+      const lines = await runner.eval<string[]>("return window.__regress.debugLines");
+      expect(lines).toContain(
+        `pet "default" cannot be shown (${reason}${detail ? `: ${detail}` : ""}); using "lynn"`,
+      );
+    },
+    PAGE_TIMEOUT_MS,
+  );
+
+  it("logs and leaves the window as it is when no pet can be shown", async () => {
+    const breakAll = `
+      (function () {
+        var inv = window.__TAURI_INTERNALS__.invoke;
+        window.__TAURI_INTERNALS__.invoke = function (cmd, args) {
+          if (cmd !== "read_pet_sheet") return inv(cmd, args);
+          return Promise.reject("no such file");
+        };
+      })();`;
+    await runner.load(`${vite.url}index.html`, {
+      width: 288,
+      height: 312,
+      label: "pet",
+      stub: petPageStub("default") + "\n" + breakAll,
+    });
+    await waitFor(
+      runner,
+      `return window.__regress.debugLines.some(function (l) { return l.indexOf("no pet can be shown") !== -1; });`,
+      { timeoutMs: 10_000 },
+    );
+    expect(await runner.eval<boolean>('return document.getElementById("pet") === null;')).toBe(true);
+    // 五只都试过了，每只都留了原因
+    const lines = await runner.eval<string[]>("return window.__regress.debugLines");
+    expect(lines.filter((l) => l.includes("cannot be shown"))).toHaveLength(5);
   }, PAGE_TIMEOUT_MS);
 
   it("a slow failed switch does not override a newer one", async () => {
