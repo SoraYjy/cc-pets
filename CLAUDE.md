@@ -9,6 +9,7 @@ cc-pets：Tauri 2 写的 macOS 桌面助手。一个形象常驻桌面，反映�
 - 用户看 [README.md](README.md)；开发者看 [docs/DEV.md](docs/DEV.md)（测试回归、构建与发布、人工验收、已知限制）；架构与坑清单在 [docs/DESIGN.md](docs/DESIGN.md)
 - 硬约束在 [spec.md](spec.md)，每条带 ID；与实现冲突时以它为准，改约束先改它
 - 前端：TypeScript + Vite，无框架，页面是根目录的几个 `.html`；后端：Rust，在 `src-tauri/`
+- 形象包在 `pets/<id>/`（内置两只，编译进二进制），用户目录是 `~/.cc-pets/pets/`；格式、校验与制作规矩以 [docs/ART.md](docs/ART.md) 为准。`scripts/` 下的两个 Python 脚本是一次性的（迁移旧图、造测试形象），不用重跑
 - 工具链：Node 24（`.nvmrc`）、Rust ≥ 1.85、Xcode 命令行工具
 - 改完跑 `npm run build && npm test`；动了 Rust 再跑 `npm run test:rust`
 - `.superpowers/`、`build/`、`regress-artifacts/` 是本地产物，已 gitignore

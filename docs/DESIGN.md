@@ -136,16 +136,16 @@ alwaysOnTop: true, skipTaskbar: true, resizable: false
 
 ## 4. 美术资产
 
-见 [ART.md](./ART.md)：格式契约（8 列 × 192×208 网格、pet.json、四状态动画表）、Lynn 官方形象生成 prompt、导入流水线。
+见 [ART.md](./ART.md)：格式契约（Codex 的 8 列 × 192×208 网格、V1 是 9 行、pet.json 与每个形象自己的动画表）、动作与行的对应、导入与校验规则；Lynn 官方形象生成 prompt 作为历史素材留在文末。
 
-当前 spritesheet 由 `scripts/import_generated_sheet.py` 从大模型生成的网格图导入。
+内置的两只形象在仓库根目录的 `pets/<id>/` 下，由迁移脚本从旧的 4 行图得来，编译进二进制；用户自己的形象放在 `~/.cc-pets/pets/`，与 Codex Pets 同一个目录结构。
 
 ## 5. 首版状态机
 
 1. 每 2s 轮询 `~/.claude/sessions/*.json`（剔除自身 spawn 的 pid，剔除僵尸条目）；
 2. 存在 `status: "busy"` 的 session → working 动画；全部 idle → 静止定格待机（静中微动）；
 3. 某 session 的 transcript 出现 `turn_duration` 系统行 → done 动画 + 系统通知 + 气泡展示结果摘要；
-4. 点击宠物 → 打开对话气泡 → 向自有 claude 常驻进程发消息，流式渲染回复。
+4. 点击助手 → 挥手并打开对话气泡 → 向自有 claude 常驻进程发消息，流式渲染回复；回合以接口报错或被用户中断结束时播失败动作（2026-12 起）。
 
 ## 6. 待定 / 风险
 
