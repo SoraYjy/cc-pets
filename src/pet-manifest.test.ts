@@ -1,7 +1,7 @@
 // 形象清单的归一化、空行判定与兜底（形象格式对齐 Codex Pets，设计稿 7.3）。
 import { describe, expect, it } from "vitest";
 
-import { normalizeAnims, rowHasPixels, withFallbacks } from "./pet-manifest";
+import { contentHeightOf, normalizeAnims, rowHasPixels, withFallbacks } from "./pet-manifest";
 import type { AnimationDef } from "./sprite";
 
 describe("normalizeAnims", () => {
@@ -48,6 +48,38 @@ describe("rowHasPixels", () => {
       false,
       false,
     ]);
+  });
+});
+
+describe("contentHeightOf", () => {
+  // 两列、一行的小图：sheetW = 384，格子 192×208
+  function sheet() {
+    const data = new Uint8ClampedArray(384 * 208 * 4);
+    for (let y = 64; y < 144; y++) data[(y * 384 + 10) * 4 + 3] = 255; // 第 0 格：y 64–143
+    for (let y = 100; y < 208; y++) data[(y * 384 + 200) * 4 + 3] = 255; // 第 1 格：y 100–207
+    data[(10 * 384 + 11) * 4 + 3] = 15; // 第 0 格里一个低于阈值的像素（y = 10）
+    return data;
+  }
+
+  it("spans the topmost to the lowest pixel of the given cells", () => {
+    // 第 0 格单独量：64–143，高 80
+    expect(contentHeightOf(sheet(), 384, 0, 0, 1, 16)).toBe(80);
+  });
+
+  it("takes every frame of the animation into account", () => {
+    // 第 0、1 格一起量：64–207，高 144
+    expect(contentHeightOf(sheet(), 384, 0, 0, 2, 16)).toBe(144);
+  });
+
+  it("only looks at the cells the animation plays", () => {
+    // 只量第 1 格：100–207，高 108（第 0 格更高的像素不算）
+    expect(contentHeightOf(sheet(), 384, 0, 1, 1, 16)).toBe(108);
+  });
+
+  it("is 0 when the cells are empty", () => {
+    const data = new Uint8ClampedArray(384 * 208 * 4);
+    data[(10 * 384 + 10) * 4 + 3] = 15;
+    expect(contentHeightOf(data, 384, 0, 0, 2, 16)).toBe(0);
   });
 });
 

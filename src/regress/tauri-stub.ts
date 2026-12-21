@@ -100,6 +100,9 @@ export const TAURI_STUB = String.raw`
 const PET_PAGE_ANSWERS = String.raw`
 (function () {
   var base = window.__TAURI_INTERNALS__.invoke;
+  window.__regress.debugLines = [];
+  // 页面每次切换点击穿透时记一笔：true = 穿透，false = 可点（只在状态变化时切）
+  window.__regress.ignoreMouse = [];
   var settings = function () {
     return { style: "c", opacity: 0.92, petSkin: window.__REGRESS_PET__ || "default", pet_zoom: 1 };
   };
@@ -116,9 +119,29 @@ const PET_PAGE_ANSWERS = String.raw`
   var NOT_HERE = {};
   var answers = {
     "get_settings": settings,
-    // 日志行：收下就算写过了
-    "append_debug": function () { return null; },
-    "plugin:window|set_ignore_cursor_events": function () { return null; },
+    // 日志行：收下就算写过了，原文记在 window.__regress.debugLines 里
+    "append_debug": function (args) {
+      window.__regress.debugLines.push(args.line);
+      return null;
+    },
+    // 形象目录（真机上由 Rust 给）：夹具的页面服务从 /__regress_pets/ 提供同一
+    // 形状的列表与图片字节（pets-server.mjs）。图片与真机一样回 ArrayBuffer
+    "list_pets": function () {
+      return fetch("/__regress_pets/index.json").then(function (r) {
+        if (!r.ok) throw new Error("regress stub: list_pets " + r.status);
+        return r.json();
+      });
+    },
+    "read_pet_sheet": function (args) {
+      return fetch("/__regress_pets/" + encodeURIComponent(args.id) + "/sheet").then(function (r) {
+        if (!r.ok) throw new Error("regress stub: read_pet_sheet " + r.status);
+        return r.arrayBuffer();
+      });
+    },
+    "plugin:window|set_ignore_cursor_events": function (args) {
+      window.__regress.ignoreMouse.push(!!args.value);
+      return null;
+    },
     "plugin:window|get_all_windows": function () {
       return [ownLabel].concat(created);
     },

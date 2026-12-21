@@ -15,7 +15,7 @@ interface Overrides {
   prevHovering?: boolean;
   currentAnim?: string;
   currentIsOneShot?: boolean;
-  microChoice?: "blink" | "swish";
+  microChoice?: string | null;
   microDue?: boolean;
   hidden?: boolean;
 }
@@ -25,9 +25,10 @@ function inputs(o: Overrides = {}) {
     busy: o.busy ?? false,
     hovering: o.hovering ?? false,
     prevHovering: o.prevHovering ?? false,
-    currentAnim: o.currentAnim ?? "idle-still",
+    currentAnim: o.currentAnim ?? "idle",
     currentIsOneShot: o.currentIsOneShot ?? false,
-    microChoice: o.microChoice ?? "blink",
+    // null 是有意义的入参（没有微动条目的形象），不能用 ?? 兜底
+    microChoice: o.microChoice === undefined ? "blink" : o.microChoice,
     microDue: o.microDue ?? false,
     hidden: o.hidden ?? false,
     nextDelayMs: DELAY,
@@ -100,6 +101,12 @@ describe("decidePetAnim — ambient micro-motion", () => {
     }
   });
 
+  it("a pet without micro entries never plays one", () => {
+    // 没有 micro 条目的形象（导入的 Codex 形象）：到期也不播，时钟不重排
+    const d = decidePetAnim(inputs({ microDue: true, microChoice: null }), NOW);
+    expect(d).toEqual({ play: null, nextMicroAt: 0 });
+  });
+
   it("suppresses micro while hidden", () => {
     const d = decidePetAnim(inputs({ microDue: true, hidden: true }), NOW);
     expect(d.play).toBeNull();
@@ -131,9 +138,9 @@ describe("decidePetAnim — ambient micro-motion", () => {
 });
 
 describe("decidePetAnim — base switch", () => {
-  it("plays idle-still when busy flips off (working loop on screen)", () => {
+  it("plays idle when busy flips off (working loop on screen)", () => {
     const d = decidePetAnim(inputs({ busy: false, currentAnim: "working" }), NOW);
-    expect(d.play).toBe("idle-still");
+    expect(d.play).toBe("idle");
   });
 
   it("plays working when busy flips on", () => {

@@ -48,12 +48,12 @@
   /* 猫头像：直接从 spritesheet 裁 idle 帧 */
   .avatar {
     width: 36px; height: 36px; border-radius: 50%; flex: none;
-    background-image: url("pet/spritesheet.png");
-    background-size: 236px 128px; /* 1536×832 × 0.1536 */
-    background-position: 0 -4px;   /* idle 第一帧头部 */
+    background-image: url("../src/assets/chat-avatar.png"); /* 与 chat.css 同一张头像 */
+    background-size: 36px 36px;
+    background-position: 0 0;
     image-rendering: pixelated;
   }
-  .avatar.small { width: 26px; height: 26px; background-size: 170px 92px; }
+  .avatar.small { width: 26px; height: 26px; background-size: 26px 26px; }
 
   .typing { display: flex; gap: 8px; align-items: flex-end; }
   .dots { padding: 10px 12px; border-radius: 14px; display: flex; gap: 4px; }
@@ -64,7 +64,7 @@
   /* ===== 变体 A：漫画气泡风（深色） ===== */
   .A .win { background: rgba(24,28,44,.96); border: 1px solid rgba(143,168,204,.25); }
   .A .head { color: #cfd6e8; border-bottom: 1px solid rgba(143,168,204,.15); }
-  .A .head .avatar { width: 22px; height: 22px; background-size: 117px 64px; }
+  .A .head .avatar { width: 22px; height: 22px; background-size: 22px 22px; }
   .A .msgs { }
   .A .msg.assistant .bubble {
     background: #e9edf5; color: #2b2b3a; border-radius: 4px 14px 14px 14px; position: relative;

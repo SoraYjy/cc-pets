@@ -5,7 +5,7 @@ const host = process.env.TAURI_DEV_HOST;
 
 // https://vite.dev/config/
 export default defineConfig(() => ({
-  // serve assets/ as static root so /pet/pet.json and /pet/spritesheet.png are reachable
+  // serve assets/ as static root so the chat style mockup is reachable
   publicDir: "assets",
 
   // five entries: the pet window (index.html), the chat bubble window

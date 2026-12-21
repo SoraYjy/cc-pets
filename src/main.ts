@@ -24,16 +24,26 @@ import {
 import { pushCapped, type ChatEntry } from "./history";
 import {
   buildUnionAlpha,
+  cellOffset,
+  cellPointAt,
   cellTopWhitespace,
   decideCursorIgnore,
   decideHover,
   durationMs,
+  fitForContent,
   frameAt,
-  loadPet,
-  offsetFor,
+  insetOf,
   shouldWriteFrame,
   type AnimationDef,
 } from "./sprite";
+import { codexAnims, codexRows } from "./codex-pets";
+import {
+  contentHeightOf,
+  normalizeAnims,
+  rowHasPixels,
+  withFallbacks,
+  type PetsPayload,
+} from "./pet-manifest";
 import {
   CARD_INITIAL_HEIGHT,
   CARD_WIDTH,
@@ -55,9 +65,9 @@ import {
   spriteMarginX,
 } from "./pet-layout";
 
-const PET_BASE = "/pet";
-const SHEET_W = CELL_W * 8; // 1536px — spritesheet grid is 8 columns
-const SHEET_H = CELL_H * 4; // 832px — spritesheet grid is 4 rows
+const SHEET_W = CELL_W * 8; // 1536px — every sheet is 8 columns wide
+/** 选中的形象不可用时改挂的这一只：随应用打包，始终在列表里 */
+const DEFAULT_PET_ID = "default";
 
 // Runtime pet zoom (acceptance-fix-12): the pet window is oversized to
 // 288×312 (=1.5× headroom, transparent so no visual cost); the sprite layer
@@ -93,7 +103,7 @@ const TASK_CARD_LABEL = "taskcard";
 /** 任务卡圆钮与助手的贴头距离：负值 = 圆钮底缘压进发丝低 alpha 区
  * 22px——那一带像素近不可见（cellHeadGapPx 实测 45×zoom 才到可见头），
  * 置顶宠物窗只会给圆钮下缘一点淡影，观感「圆钮贴在猫头上」。
- * 若换肤后发丝变得实，此值需回正。 */
+ * 若换了形象后发丝变得实，此值需回正。 */
 const TASK_CARD_GAP_PX = -22;
 
 // wire shape 与 taskcard.ts 各自声明副本（沿 chat-event 先例）。
@@ -220,9 +230,14 @@ function errorText(err: unknown): string {
 
 // Exactly one rAF chain runs at a time: each play() bumps rafToken so the
 // previous chain stops on its next frame. One-shot animations (wave/done)
-// fall back to the current base animation (idle-still/working) when finished.
+// fall back to the current base animation (idle/working) when finished.
 let petEl: HTMLDivElement | null = null;
+/** 当前形象的动画表（空行兜底之后的那一份） */
 let anims: AnimationDef[] = [];
+/** 形象在 192×208 的层里的显示比例（sprite.ts 的 fit）：1 是原尺寸 */
+let petFit = 1;
+/** 当前这张图的行数：Codex 的三代网格是 9、11、17 行 */
+let sheetRows = 0;
 let rafToken = 0;
 // The pending rAF handle of the live chain (v1.2 Task 2): kept so the loop can
 // be canceled outright when the page hides (visibilitychange pause).
@@ -235,10 +250,10 @@ let loopPausedByHidden = false;
 let busy = false;
 // The animation the live chain is playing — the restart point when the page
 // becomes visible again (elapsed re-bases at 0 there).
-let currentAnimName = "idle-still";
-// base 动画名：busy → working 循环；空闲 → idle-still 定格（单帧 loop，
-// 播放器按「静止=无链」特例处理）。
-const baseOf = (): string => (busy ? "working" : "idle-still");
+let currentAnimName = "idle";
+// base 动画名：busy → working 循环；空闲 → idle（自有形象是单帧，播放器按
+// 「静止=无链」特例处理；导入的 Codex 形象是循环）。
+const baseOf = (): string => (busy ? "working" : "idle");
 // The sprite cell currently on screen (alpha hit testing reads this).
 let curFrame = { row: 0, col: 0 };
 // v1.2 Task 2 自检计数器：真实 style 写入次数（60s 汇报一次到 debug.log）。
@@ -247,7 +262,7 @@ let spriteWriteCount = 0;
 function playAnimation(name: string): void {
   const anim = anims.find((a: AnimationDef) => a.name === name);
   if (!anim || !petEl) {
-    console.error(`animation "${name}" not found in pet.json`);
+    console.error(`animation "${name}" is not in this pet's table`);
     return;
   }
   currentAnimName = name;
@@ -257,7 +272,7 @@ function playAnimation(name: string): void {
   // 恢复对无链态是 no-op（loopPausedByHidden 不置位）。
   if (anim.loop && anim.frames === 1) {
     const frame = { row: anim.row, col: anim.startCol ?? 0 };
-    petEl.style.backgroundPosition = offsetFor(anim.row, frame.col);
+    petEl.style.backgroundPosition = cellOffset(anim.row, frame.col, petFit);
     curFrame = frame;
     spriteWriteCount++;
     rafToken++;
@@ -266,7 +281,7 @@ function playAnimation(name: string): void {
   const token = ++rafToken;
   const totalMs = durationMs(anim); // 循环 Infinity；单次 = 各帧时长之和
   let start: number | null = null;
-  // 每条链一份判定基准，换动画/换肤（都经 playAnimation）自然重置——陈旧
+  // 每条链一份判定基准，换动画/换形象（都经 playAnimation）自然重置——陈旧
   // 判定不可能跨链泄漏，首帧必写一次。见 shouldWriteFrame（sprite.ts）。
   let lastWritten: { row: number; col: number } | null = null;
   const tick = (now: number): void => {
@@ -283,7 +298,7 @@ function playAnimation(name: string): void {
     // ≈3600 次/分、120Hz ProMotion ≈7200 次/分）都做一次 CSSOM 字符串解析
     // + 样式失效，而 idle 只有 4 帧（fps 3）——绝大多数写入是恒等重写。
     if (shouldWriteFrame(lastWritten, frame)) {
-      petEl.style.backgroundPosition = offsetFor(anim.row, col);
+      petEl.style.backgroundPosition = cellOffset(anim.row, col, petFit);
       lastWritten = frame;
       curFrame = frame;
       spriteWriteCount++;
@@ -296,11 +311,13 @@ function playAnimation(name: string): void {
 // ===== 形象动作 v2 编排：petAnimTick（唯一会 playAnimation 的决策入口）=====
 
 // 模块态：hover（光标压猫身，由 startCursorPoll 的 alpha 轮询喂边沿）与
-// 微动时钟。nextMicroAt 初值 MAX_SAFE_INTEGER——pet.json 载入前不微动。
+// 微动时钟。nextMicroAt 初值 MAX_SAFE_INTEGER——形象挂载前不微动。
 let hovering = false;
 let prevHovering = false;
 let nextMicroAt = Number.MAX_SAFE_INTEGER;
 let microPollTimer: number | null = null;
+/** 形象表里带 micro 的条目名，空闲时随机抽一个播；导入的 Codex 形象没有 */
+let microNames: string[] = [];
 
 const randMicroDelay = (): number =>
   MICRO_MIN_MS + Math.random() * (MICRO_MAX_MS - MICRO_MIN_MS);
@@ -319,7 +336,10 @@ function petAnimTick(): void {
       prevHovering,
       currentAnim: currentAnimName,
       currentIsOneShot: isOneShot(currentAnimName),
-      microChoice: Math.random() < 0.5 ? "blink" : "swish",
+      microChoice:
+        microNames.length === 0
+          ? null
+          : microNames[Math.floor(Math.random() * microNames.length)],
       microDue: now >= nextMicroAt,
       hidden: document.hidden,
       nextDelayMs: randMicroDelay(),
@@ -338,7 +358,7 @@ function petAnimTick(): void {
 }
 
 // 微动调度：1s 心跳喂 tick（到期与否由 decidePetAnim 判，顺带自愈 base
-// 漂移）。幂等启动，换肤/蒙版重载不叠加。
+// 漂移）。幂等启动，换形象/蒙版重载不叠加。
 function startMicroPoll(): void {
   if (microPollTimer !== null) return;
   microPollTimer = window.setInterval(petAnimTick, 1000);
@@ -405,7 +425,6 @@ let sheetAlpha: Uint8ClampedArray | null = null; // RGBA of the whole sheet
 // ——帧稳定（评审 I-1），与正在播哪帧无关；点击穿透仍读活帧 sheetAlpha
 // （既有验收行为，v1.3 起）。蒙版解码失败保持 null → hover 恒命中（255）。
 let sheetUnionAlpha: Uint8ClampedArray | null = null;
-let alphaMaskUrl: string | null = null; // sheet the mask was decoded from
 let ignoringMouse = false;
 let dragging = false; // hoisted so the hit-test probe can pin non-ignore
 let pointerPressed = false; // mousedown→mouseup 之间：轮询/命中探针禁止翻穿透
@@ -419,25 +438,23 @@ function applySpriteShift(): void {
   if (petEl) petEl.style.top = `${ELEM_Y + elemYShift}px`;
 }
 
-async function loadAlphaMask(url: string = `${PET_BASE}/spritesheet.png`): Promise<void> {
+// 解码一整张图的透明度（RGBA）。只返回数据、不碰模块状态：挂载流程把它与
+// 行数、动画表、比例一起算完，最后一步才换齐——半路被更新的挂载盖过去的那
+// 一次，不会留下与屏幕上那只形象对不上的蒙版。解码不出来是 null（已写日志）。
+async function loadAlphaMask(blob: Blob, rows: number): Promise<Uint8ClampedArray | null> {
   try {
-    const res = await fetch(url);
-    const bitmap = await createImageBitmap(await res.blob());
+    const bitmap = await createImageBitmap(blob);
     const canvas = document.createElement("canvas");
     canvas.width = SHEET_W;
-    canvas.height = SHEET_H;
+    canvas.height = rows * CELL_H;
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error("2d context unavailable");
     ctx.drawImage(bitmap, 0, 0);
-    sheetAlpha = ctx.getImageData(0, 0, SHEET_W, SHEET_H).data;
-    sheetUnionAlpha = buildUnionAlpha(sheetAlpha, SHEET_W, CELL_W, CELL_H);
-    alphaMaskUrl = url;
-    // 真实猫头留白（拖拽贴顶用）：随皮肤重解码一起更新，蒙版失败保持 0。
-    cellHeadGapPx = cellTopWhitespace(sheetAlpha, SHEET_W, CELL_H, ALPHA_THRESHOLD);
-    startCursorPoll(); // 蒙版就绪，恒定轮询上线（幂等，换肤重解码不会叠加）
+    bitmap.close();
+    return ctx.getImageData(0, 0, SHEET_W, rows * CELL_H).data;
   } catch (err) {
-    // No mask → hit testing stays off entirely (window behaves as before).
     showDebug(`alpha mask load failed: ${errorText(err)}`);
+    return null;
   }
 }
 
@@ -453,11 +470,12 @@ function alphaAt(wx: number, wy: number): number {
   if (!sheetAlpha) return 255; // no mask → treat everything as opaque
   const lx = CELL_W / 2 + (wx - ELEM_X - CELL_W / 2) / petZoom;
   const ly = CELL_H + (wy - (ELEM_Y + elemYShift) - CELL_H) / petZoom;
-  const fx = lx / CELL_W;
-  const fy = ly / CELL_H;
-  if (fx < 0 || fx >= 1 || fy < 0 || fy >= 1) return 0;
-  const px = Math.min(SHEET_W - 1, Math.floor((curFrame.col + fx) * CELL_W));
-  const py = Math.min(SHEET_H - 1, Math.floor((curFrame.row + fy) * CELL_H));
+  // 层上的点 → 格子里的位置。形象缩过（petFit < 1）时格子只占层的底部中间，
+  // 这一步同时把缩放换算掉；层上的透明边带落在格子外，算穿透。
+  const cell = cellPointAt(lx, ly, petFit);
+  if (!cell) return 0;
+  const px = Math.min(SHEET_W - 1, Math.floor((curFrame.col + cell.x / CELL_W) * CELL_W));
+  const py = Math.min(sheetRows * CELL_H - 1, Math.floor((curFrame.row + cell.y / CELL_H) * CELL_H));
   return sheetAlpha[(py * SHEET_W + px) * 4 + 3];
 }
 
@@ -468,11 +486,11 @@ function unionAlphaAt(wx: number, wy: number): number {
   if (!sheetUnionAlpha) return 255; // no mask → treat everything as opaque
   const lx = CELL_W / 2 + (wx - ELEM_X - CELL_W / 2) / petZoom;
   const ly = CELL_H + (wy - (ELEM_Y + elemYShift) - CELL_H) / petZoom;
-  const fx = lx / CELL_W;
-  const fy = ly / CELL_H;
-  if (fx < 0 || fx >= 1 || fy < 0 || fy >= 1) return 0;
-  const px = Math.min(CELL_W - 1, Math.floor(fx * CELL_W));
-  const py = Math.min(CELL_H - 1, Math.floor(fy * CELL_H));
+  // 与 alphaAt 同一逆变换（含 petFit），只是读的是格内坐标的并集蒙版
+  const cell = cellPointAt(lx, ly, petFit);
+  if (!cell) return 0;
+  const px = Math.min(CELL_W - 1, Math.floor(cell.x));
+  const py = Math.min(CELL_H - 1, Math.floor(cell.y));
   return sheetUnionAlpha[py * CELL_W + px];
 }
 
@@ -579,12 +597,6 @@ interface TurnCompletePayload {
   // entry's name and the turn_duration row's durationMs (null when absent).
   name: string;
   durationMs: number | null;
-}
-
-// v1.2 多皮肤：chat 窗的 ⚙ 面板点选皮肤芯片后全局广播（chat.ts emit），
-// 本窗监听后重新 loadPet 并重启精灵动画，换肤即时生效、无需重启。
-interface SkinChangedPayload {
-  skinId: string;
 }
 
 // v1.2 Task 4: watcher 每 tick 对 alive 列表整体 emit 的会话快照（多会话
@@ -705,12 +717,12 @@ function setupListeners(): void {
     })().catch((err: unknown) => showDebug(`notification failed: ${errorText(err)}`));
   });
 
-  // v1.2 多皮肤：settings 面板换肤 → 重新 loadPet（pet.json 重取，新导入的
-  // 皮肤无需重启即可见）+ 换背景图 + 重启精灵动画 + 重载 alpha 命中蒙版。
-  void listen<SkinChangedPayload>("skin-changed", (e) => {
-    debug(`skin-changed: ${e.payload.skinId}`, 5000);
-    mountPet(e.payload.skinId).catch((err: unknown) =>
-      showDebug(`skin switch failed: ${errorText(err)}`),
+  // 设置窗口换了形象 → 重新向形象目录要这一只（新放进 ~/.cc-pets/pets/ 的包
+  // 无需重启即可见）+ 换背景图 + 重启精灵动画 + 重载 alpha 命中蒙版。
+  void listen<{ petId: string }>("pet-changed", (e) => {
+    debug(`pet-changed: ${e.payload.petId}`, 5000);
+    mountPet(e.payload.petId).catch((err: unknown) =>
+      showDebug(`pet switch failed: ${errorText(err)}`),
     );
   });
 
@@ -1523,13 +1535,14 @@ let dragWinSize: { width: number; height: number } | null = null;
 let dragBounds: MonitorBounds | null = null; // mousedown 取一次，拖拽中定期刷新
 // 猫头基准钳制线用：精灵视觉头顶在窗口内的物理偏移 =
 // (ELEM_Y + CELL_H × (1 − zoom) + 格顶留白 × zoom) × sf——格顶项与气泡
-// 定位 headTop 同源，「格顶留白」来自 alpha 蒙版实测（皮肤加载时算一次），
-// 换肤/缩放都会被正确折算。可见区刷新时随 mon.scaleFactor 一起更新。
+// 定位 headTop 同源，「格顶留白」来自 alpha 蒙版实测（形象挂载时算一次），
+// 换形象/缩放都会被正确折算。可见区刷新时随 mon.scaleFactor 一起更新。
 let dragHeadOffsetPx = 0;
 let dragSf = 2; // 可见区刷新时的屏 scaleFactor（split 换算用）
 let dragCursor0Y = 0; // 抓取瞬间光标 y（物理 px，垂直增量基准）
 let dragWin0Y = 0; // 抓取瞬间窗口 y（物理 px）
-// 格顶 → 该皮肤实际不透明像素的最小距离（cell 像素）；蒙版失败 → 0（退回格顶口径）
+// 层顶 → 形象可见头顶的距离（层内像素）：贴底偏移 + 格顶留白 × petFit，
+// 挂载时随蒙版一起量。蒙版量不出来 → 0（退回层顶口径）
 let cellHeadGapPx = 0;
 let lastBoundsRefreshAt = 0;
 let dragRafId: number | null = null;
@@ -1767,13 +1780,13 @@ function setupPointerInteractions(): void {
   });
 }
 
-// Load pet.json + settings once, then mount with the configured skin.
+// 读设置，然后按选中的形象挂载。
 async function init(): Promise<void> {
-  // petSkin 来自 settings（load 侧已把空/空白归一化 "default"）；读取失败
-  // 不挡挂载——退默认皮肤（resolveSheetPath 三级回退到根 spritesheetPath）。
+  // petSkin 是设置里落盘的字段名（没改），里面存的是形象 id；读取失败不挡
+  // 挂载——不指定形象就是 default。
   const settings = await invoke<{ petSkin?: string; pet_zoom?: number }>("get_settings").catch(
     (err: unknown) => {
-      console.error("get_settings failed, using default skin:", err);
+      console.error("get_settings failed, using the default pet:", err);
       return null;
     },
   );
@@ -1783,43 +1796,110 @@ async function init(): Promise<void> {
   await mountPet(settings?.petSkin);
 }
 
-// (Re)load the spritesheet for petSkin and restart the sprite animation.
-// Startup and every skin-changed pass through here: pet.json is re-fetched
-// so a freshly imported skin (import script) needs no app restart, and
-// resolveSheetPath falls back to the default skin when the id is unknown.
-async function mountPet(petSkin?: string): Promise<void> {
-  const { anims: loaded, sheet } = await loadPet(PET_BASE, petSkin);
-  anims = loaded;
+// 每次挂载的序号：后发的那次说了算，先发的那次走到一半就放弃（换形象连着
+// 来两次时，慢的那次不能把屏幕改成旧选择）。
+let mountToken = 0;
 
-  if (!petEl) {
-    const el = document.createElement("div");
-    el.id = "pet";
-    el.style.width = `${CELL_W}px`;
-    el.style.height = `${CELL_H}px`;
-    // Acceptance-fix-12: the window is oversized (288×312); the sprite layer
-    // is anchored bottom-center so transform: scale(petZoom) grows it upward
-    // from the same floor line without drifting horizontally.
-    el.style.left = `${ELEM_X}px`;
-    el.style.top = `${ELEM_Y}px`;
-    el.style.transformOrigin = "center bottom";
-    el.style.transform = `scale(${petZoom})`;
-    el.style.backgroundSize = `${SHEET_W}px ${SHEET_H}px`;
-    el.style.backgroundRepeat = "no-repeat";
-    el.style.imageRendering = "pixelated";
-    document.body.appendChild(el);
-    petEl = el;
+// 当前挂着的图的 Blob 地址；换形象时释放上一张。
+let sheetUrl: string | null = null;
+
+function ensurePetElement(): HTMLDivElement {
+  if (petEl) return petEl;
+  const el = document.createElement("div");
+  el.id = "pet";
+  el.style.width = `${CELL_W}px`;
+  el.style.height = `${CELL_H}px`;
+  // Acceptance-fix-12: the window is oversized (288×312); the sprite layer
+  // is anchored bottom-center so transform: scale(petZoom) grows it upward
+  // from the same floor line without drifting horizontally.
+  el.style.left = `${ELEM_X}px`;
+  el.style.top = `${ELEM_Y}px`;
+  el.style.transformOrigin = "center bottom";
+  el.style.transform = `scale(${petZoom})`;
+  el.style.backgroundRepeat = "no-repeat";
+  document.body.appendChild(el);
+  petEl = el;
+  return el;
+}
+
+// 这一只挂不上：改挂 default，原因写进调试日志。连 default 都挂不上时屏幕上
+// 只能留着原来那只（启动时就是空的），同样写明原因。
+function fallBackToDefault(petId: string | undefined, reason: string): Promise<void> {
+  if (petId === DEFAULT_PET_ID) {
+    showDebug(`pet "default" cannot be shown (${reason})`);
+    return Promise.resolve();
   }
-  petEl.style.backgroundImage = `url(${sheet})`;
+  showDebug(`pet "${petId ?? ""}" cannot be shown (${reason}); using "default"`);
+  return mountPet(DEFAULT_PET_ID);
+}
 
-  // 皮肤切换后蒙版跟手：仅当 sheet 实际变了才重解码（启动路径与底部的
-  // 独立 loadAlphaMask() 同 URL 时不会二次 fetch）。
-  if (alphaMaskUrl !== sheet) {
-    void loadAlphaMask(sheet);
+// 向形象目录（Rust）要一只形象并挂上：启动与每次换形象都从这里过。
+// 列表 → 选中的那只（不在列表里就回落）→ 图片字节 → 解码 → 量比例、判空行
+// → 最后一步才把状态与样式一次换齐。
+async function mountPet(petId?: string): Promise<void> {
+  const token = ++mountToken;
+  const { pets } = await invoke<PetsPayload>("list_pets");
+  if (token !== mountToken) return;
+  // 没有选中（设置读不出来）就是 default
+  const wanted = petId || DEFAULT_PET_ID;
+  const pet = pets.find((p) => p.id === wanted);
+  if (!pet) {
+    return fallBackToDefault(wanted, "it is not in the pet directory");
+  }
+  let bytes: ArrayBuffer;
+  try {
+    bytes = await invoke<ArrayBuffer>("read_pet_sheet", { id: pet.id });
+  } catch (err) {
+    // 已经被更新的一次挂载盖过去：这次失败不回落，否则回落会再把新的那一次盖掉
+    if (token !== mountToken) return;
+    return fallBackToDefault(pet.id, `its sheet cannot be read: ${errorText(err)}`);
+  }
+  if (token !== mountToken) return;
+
+  const rows = codexRows(pet.spriteVersionNumber);
+  // 动画表：自有形象写在清单里；导入的 Codex 形象没有，按版本生成
+  const table = pet.animations ? normalizeAnims(pet.animations) : codexAnims(pet.spriteVersionNumber);
+  const alpha = await loadAlphaMask(new Blob([bytes], { type: pet.sheetType }), rows);
+  if (token !== mountToken) return;
+  if (!alpha) {
+    return fallBackToDefault(pet.id, "its sheet cannot be decoded");
   }
 
-  nextMicroAt = Date.now() + randMicroDelay(); // 载入/换肤后重排微动时钟
-  startMicroPoll(); // 微动心跳上线（幂等；不依赖蒙版解码成功——评审 M-1，失败不得成雕像）
-  playAnimation(baseOf()); // 重启精灵动画（换肤即时生效）
+  // 空行兜底（设计稿 7.3）：所选的行在图上是空的，动作退到相近的行或干脆不播
+  const usable = withFallbacks(table, rowHasPixels(alpha, SHEET_W, rows, ALPHA_THRESHOLD));
+  const idle = usable.find((a) => a.name === "idle");
+  if (!idle) {
+    return fallBackToDefault(pet.id, "the idle row of its sheet is empty");
+  }
+
+  // 缩放（设计稿 7.2）：idle 的内容高过默认形象的 1.1 倍就等比缩到默认高度，
+  // 格子贴底居中。像素猫自己量出来是 144，所以内置形象不缩。
+  const fit = fitForContent(
+    contentHeightOf(alpha, SHEET_W, idle.row, idle.startCol ?? 0, idle.frames, ALPHA_THRESHOLD),
+  );
+
+  // —— 以下不再有 await：状态与样式一次换齐，屏幕上不会出现半新半旧的一帧 ——
+  const url = URL.createObjectURL(new Blob([bytes], { type: pet.sheetType }));
+  const el = ensurePetElement();
+  anims = usable;
+  microNames = usable.filter((a) => a.micro).map((a) => a.name);
+  sheetAlpha = alpha;
+  sheetUnionAlpha = buildUnionAlpha(alpha, SHEET_W, CELL_W, CELL_H);
+  sheetRows = rows;
+  petFit = fit;
+  // 头顶留白随缩放折算：贴底偏移 + 格顶留白 × fit。拖拽贴顶读同一个数。
+  cellHeadGapPx = insetOf(fit).y + cellTopWhitespace(alpha, SHEET_W, CELL_H, ALPHA_THRESHOLD) * fit;
+  el.style.backgroundSize = `${SHEET_W * fit}px ${rows * CELL_H * fit}px`;
+  // 缩小过的图用平滑插值；原尺寸的像素图照旧保持硬边
+  el.style.imageRendering = fit < 1 ? "auto" : "pixelated";
+  el.style.backgroundImage = `url(${url})`;
+  if (sheetUrl !== null) URL.revokeObjectURL(sheetUrl);
+  sheetUrl = url;
+
+  nextMicroAt = Date.now() + randMicroDelay(); // 载入/换形象后重排微动时钟
+  startMicroPoll(); // 微动心跳上线（幂等）
+  startCursorPoll(); // 蒙版就绪，命中轮询上线（幂等）
+  playAnimation(baseOf()); // 重启精灵动画（换形象即时生效）
 }
 
 setupGlobalErrorHooks();
@@ -1830,6 +1910,4 @@ setupPointerInteractions();
 setupSessionsToggle(); // v1.2 Task 4: 右键猫 → toggle 会话面板
 setupSpriteLifecycle(); // v1.2 Task 2: hidden → pause rAF, visible → resume at elapsed 0
 setupSpriteWriteTelemetry(); // v1.2 Task 2: 60s write-count self-check → debug.log
-// 独立的 loadAlphaMask() 启动调用已并入 mountPet：蒙版跟随实际挂载的
-// spritesheet（含换肤后的新图），pet.json 读不出时蒙版本就无处可用。
 init().catch((err) => showDebug(`failed to load pet: ${errorText(err)}`));

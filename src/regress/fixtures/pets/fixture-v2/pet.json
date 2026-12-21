@@ -1,0 +1,7 @@
+{
+  "id": "fixture-v2",
+  "displayName": "Fixture V2",
+  "description": "Test pet on the Codex V2 grid (11 rows): one coloured block in every cell Codex may play.",
+  "spriteVersionNumber": 2,
+  "spritesheetPath": "spritesheet.webp"
+}

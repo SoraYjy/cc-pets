@@ -18,10 +18,8 @@
 // nextMicroAt 只在 play !== null 时有意义：wave 和 micro 都重排微动时钟
 // （挥手后猫需要安静一会儿，不能下一拍就眨眼）。
 
-export type MicroChoice = "blink" | "swish";
-
 export interface PetAnimInputs {
-  /** session working（busy → base 是 working 循环，否则 idle-still 定格） */
+  /** session working（busy → base 是 working 循环，否则 idle） */
   busy: boolean;
   /** 光标压在猫身上（调用方保证拖拽/按压中恒 false） */
   hovering: boolean;
@@ -31,8 +29,8 @@ export interface PetAnimInputs {
   currentAnim: string;
   /** 当前动画是否 one-shot（loop === false） */
   currentIsOneShot: boolean;
-  /** 调用方掷好的微动选择 */
-  microChoice: MicroChoice;
+  /** 调用方掷好的微动选择：形象表里带 micro 的条目名之一；形象没有微动条目时是 null */
+  microChoice: string | null;
   /** now >= nextMicroAt */
   microDue: boolean;
   /** document.hidden（隐藏页不微动，回前台下个 tick 补播） */
@@ -55,13 +53,14 @@ export const MICRO_MAX_MS = 20_000;
 const EVENT_ANIMS = new Set(["done", "wave"]);
 
 export function decidePetAnim(inputs: PetAnimInputs, now: number): PetAnimDecision {
-  const base = inputs.busy ? "working" : "idle-still";
+  const base = inputs.busy ? "working" : "idle";
   const risingEdge = inputs.hovering && !inputs.prevHovering;
 
   if (risingEdge && !(inputs.currentIsOneShot && EVENT_ANIMS.has(inputs.currentAnim))) {
     return { play: "wave", nextMicroAt: now + inputs.nextDelayMs };
   }
   if (
+    inputs.microChoice !== null &&
     inputs.microDue &&
     !inputs.busy &&
     !inputs.hidden &&

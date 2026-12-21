@@ -2,7 +2,8 @@
 //
 // 零 DOM、零 Tauri 依赖。结构校验在 Rust（pets.rs）做；这里只负责两件事：
 // 把清单里的时长表示统一成逐帧毫秒，以及在图上有空行时让动作退到相近的行。
-import { CELL_H } from "./pet-layout";
+import { CELL_H, CELL_W } from "./pet-layout";
+import type { CodexVersion } from "./codex-pets";
 import type { AnimationDef } from "./sprite";
 
 /** 清单 `animations` 数组里的一条（原生形象用；Codex 形象没有这个数组） */
@@ -65,6 +66,38 @@ export function rowHasPixels(
 }
 
 /**
+ * 一组格子（同一行、从 startCol 列起 frames 格）里的内容高度：从最高的有
+ * 像素的那一行到最低的那一行，几格合起来量。决定导入形象缩多少（sprite.ts
+ * 的 fitForContent）。格子里没有像素是 0。
+ */
+export function contentHeightOf(
+  alpha: Uint8ClampedArray | Uint8Array,
+  sheetW: number,
+  row: number,
+  startCol: number,
+  frames: number,
+  threshold: number,
+): number {
+  const x0 = startCol * CELL_W;
+  const x1 = (startCol + frames) * CELL_W;
+  const yTop = row * CELL_H;
+  const yBottom = yTop + CELL_H - 1;
+  const rowHasInk = (y: number): boolean => {
+    const base = y * sheetW * 4;
+    for (let x = x0; x < x1; x++) {
+      if (alpha[base + x * 4 + 3] >= threshold) return true;
+    }
+    return false;
+  };
+  let top = yTop;
+  while (top <= yBottom && !rowHasInk(top)) top++;
+  if (top > yBottom) return 0;
+  let bottom = yBottom;
+  while (bottom > top && !rowHasInk(bottom)) bottom--;
+  return bottom - top + 1;
+}
+
+/**
  * 空行兜底：所选的行是空的时，不让动作切到空格子。
  *   - idle 所在的行是空的：这只形象不可用，返回空数组（调用方改挂默认形象）。
  *   - working 所在的行是空的：改指 idle。
@@ -88,4 +121,32 @@ export function withFallbacks(anims: AnimationDef[], rowOk: boolean[]): Animatio
     }
   }
   return out;
+}
+
+// `list_pets` 的负载（Rust 的 pets.rs 给出，两页共用）。
+
+/** 图片的种类，同时也是造 Blob 用的 MIME 类型 */
+export type SheetMime = "image/png" | "image/webp";
+
+export interface PetInfo {
+  id: string;
+  displayName: string;
+  /** 来自应用自带的那一批（被用户目录里同名的包替换后就是 false） */
+  builtin: boolean;
+  sheetType: SheetMime;
+  /** Codex 的网格版本：1 是 9 行，2 是 11 行，3 是 17 行 */
+  spriteVersionNumber: CodexVersion;
+  /** 自有形象的动画表；导入的 Codex 形象没有（null），由程序按版本生成 */
+  animations: AnimEntryJson[] | null;
+}
+
+/** 一个没过校验的包与原因 */
+export interface RejectedPack {
+  name: string;
+  reason: string;
+}
+
+export interface PetsPayload {
+  pets: PetInfo[];
+  rejected: RejectedPack[];
 }

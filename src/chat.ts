@@ -538,7 +538,7 @@ restartBtn.addEventListener("click", () => {
 });
 
 // Startup load; read failure → defaults + one debug line (读不出来不挡聊天).
-// 皮肤/大小不在此读——归 pet 窗（skin-changed / pet-zoom-changed 事件链路）。
+// 形象/大小不在此读——归 pet 窗（pet-changed / pet-zoom-changed 事件链路）。
 void invoke<SettingsPayload>("get_settings")
   .then((s) => {
     applyAppearance(s.style, s.opacity);

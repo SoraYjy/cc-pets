@@ -85,6 +85,35 @@ describe("built-in pets against the Codex tables", () => {
   });
 });
 
+describe("the 4-row sheet is gone", () => {
+  // 旧路径：assets/pet/ 下的 4 行图、按 pet.json 的 skins 映射列出形象、/pet/ 静态目录。
+  // 这枚钉自己带着这三个词，所以不扫自己。
+  const OLD = ["get_skins", "skin-changed", "/pet/"];
+
+  it("assets/pet/pet.json no longer exists", () => {
+    expect(() => readBytes(pathJoin(repoRoot(), "assets/pet/pet.json"))).toThrow();
+  });
+
+  // 还在旧路径上的页面源码：设置窗口要到它自己那一轮（改读形象目录）才换，
+  // 换完把这张表清空
+  const STILL_ON_THE_OLD_PATH = new Set(["src/settings.html", "src/settings.ts"]);
+
+  it("no page source still takes the old path", () => {
+    const root = repoRoot();
+    const src = pathJoin(root, "src");
+    const self = pathJoin(src, "pets.contract.test.ts");
+    for (const file of listFiles(src, [".ts", ".html", ".css"])) {
+      if (file === self) continue;
+      const name = file.slice(root.length + 1);
+      if (STILL_ON_THE_OLD_PATH.has(name)) continue;
+      const text = readFile(file);
+      for (const word of OLD) {
+        expect(text, `${name} still mentions ${word}`).not.toContain(word);
+      }
+    }
+  });
+});
+
 describe("where pets come from", () => {
   it("no runtime source path is left in the backend (K2)", () => {
     // CI 出的包曾把 runner 上的源码路径烤进二进制，别的机器上换形象就失败。

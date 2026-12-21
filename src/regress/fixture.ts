@@ -8,6 +8,7 @@
 
 import { createServer } from "vite";
 
+import { petsServerPlugin } from "./pets-server.mjs";
 import { regressRoot, type PageRunner } from "./swift-runner.mjs";
 
 export class RegressBlockedError extends Error {
@@ -24,11 +25,13 @@ export interface ViteHandle {
 }
 
 // 夹具自带的页面服务：临时端口、仅本机、关闭热更新。与工作树源码始终
-// 同步，不要求开着 dev server，也不要求先构建。
+// 同步，不要求开着 dev server，也不要求先构建。形象目录挂在
+// /__regress_pets/（pets-server.mjs），给桩的 list_pets / read_pet_sheet 用。
 export async function startVite(): Promise<ViteHandle> {
   let server: Awaited<ReturnType<typeof createServer>>;
   try {
     server = await createServer({
+      plugins: [petsServerPlugin()],
       logLevel: "silent",
       server: { port: 0, strictPort: false, host: "127.0.0.1", hmr: false },
     });

@@ -8,7 +8,7 @@
 /** 助手窗外框（逻辑 px）：1.5 倍净空，透明区无视觉成本 */
 export const PET_WIN_W = 288;
 export const PET_WIN_H = 312;
-/** 精灵格（assets/pet/pet.json 的 cellWidth / cellHeight） */
+/** 精灵格：Codex 形象包的格子尺寸，pets/ 下的清单不再写它 */
 export const CELL_W = 192;
 export const CELL_H = 208;
 /** 精灵层在窗口内的偏移：水平居中，底部对齐 */

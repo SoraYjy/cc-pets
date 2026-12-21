@@ -3,12 +3,14 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { startPageRunner, type PageRunner } from "./swift-runner.mjs";
 import { petPageStub } from "./tauri-stub";
 import { RegressBlockedError, startVite, waitFor, type ViteHandle } from "./fixture";
+import { cellOffset, fitForContent, insetOf } from "../sprite";
 
 // 助手主页面的 L2 回归用例（2026-12 形象格式对齐 Codex Pets）：真实页面 +
 // 真 WebKit + 桩 Tauri 桥。断言的是每个动作画在精灵图的哪一行上——
 // 待机、干活、完成、挥手、失败各对应一行，行号是 spec.md §1.3 的 K3。
 //
 // 这里的行号都是按比例 1 量的（见 petRow）：测试形象与内置形象的比例都是 1。
+// 缩放那一条用例另量背景尺寸与背景位置，不经 petRow。
 // 每个用例自己加载页面（选中的形象随用例变），所以不用固定的 beforeEach。
 //
 // 防空转：发完事件先等页面确实画到那一行（waitRow），再往下走。
@@ -48,7 +50,7 @@ const ROW_BODY = `
   var y = parseFloat(p.style.backgroundPosition.split(" ")[1]);
   var row = Math.round(-y / ${ROW_PX});`;
 
-/** 加载助手页，等形象挂上（背景图是 blob: 地址或 /pet/ 下的文件），再确认窗口可见 */
+/** 加载助手页，等形象挂上（图片字节来自 Rust，背景图是一个 blob: 地址），再确认窗口可见 */
 async function loadPetPage(petId: string): Promise<void> {
   await runner.load(`${vite.url}index.html`, {
     width: 288,
@@ -61,7 +63,7 @@ async function loadPetPage(petId: string): Promise<void> {
     `var p = document.getElementById("pet");
      if (!p) return false;
      var bg = p.style.backgroundImage;
-     return bg.indexOf("blob:") !== -1 || bg.indexOf("/pet/") !== -1;`,
+     return bg.indexOf("blob:") !== -1;`,
     { timeoutMs: 10_000 },
   );
   // 前提（spec 1.6 规则 3）：窗口被判遮挡时 WebKit 把动画时间线冻在 0，
@@ -99,14 +101,203 @@ const TURN_DONE = {
   failed: null,
 };
 
+/** 每只形象的图高（8 列 × 192 宽；行数随 Codex 的版本：9、11、17） */
+const SHEET_H = {
+  default: 1872,
+  lynn: 1872,
+  "fixture-v1": 1872,
+  "fixture-v2": 2288,
+  "fixture-v3": 3536,
+} as const;
+
+const backgroundSize = (): Promise<string> =>
+  runner.eval<string>("return document.getElementById('pet').style.backgroundSize");
+
+// 行号是 spec.md §1.3 的 K3，也是 Codex 的约定：待机 0，挥手 3，完成 4，
+// 失败 5，等待 6，干活 7。
 describe("pet page: each action on its row", () => {
-  it("idle sits on row 0, working on row 1, a finished turn on row 2", async () => {
+  it.each(Object.entries(SHEET_H))(
+    "%s: each action lands on its row",
+    async (id, sheetH) => {
+      await loadPetPage(id);
+      await waitRow(0);
+      expect(await backgroundSize()).toBe(`1536px ${sheetH}px`);
+      await fire("session-status", { working: true });
+      await waitRow(7);
+      await fire("turn-complete", TURN_DONE);
+      await waitRow(4);
+      expect(await petRow()).toBe(4);
+      await waitRow(7); // 跳完回到干活
+      await fire("session-status", { working: false });
+      await waitRow(0);
+    },
+    PAGE_TIMEOUT_MS,
+  );
+
+  it("an imported pet taller than the default is scaled to its height and set on the floor", async () => {
+    // 给 fixture-v1 换一张「占满格子」的图：每个用到的格子里，内容从 y 20 一直到
+    // 格底（高 188）。像素猫是 144，188 超过它的 1.1 倍，所以要缩。
+    const TALL_CONTENT_H = 188;
+    await loadPetPage("default");
+    await runner.eval(`
+      (function () {
+        var sheet = document.createElement("canvas");
+        sheet.width = 1536;
+        sheet.height = 1872;
+        var ctx = sheet.getContext("2d");
+        var frames = [6, 8, 8, 4, 5, 8, 6, 6, 6];
+        for (var row = 0; row < 9; row++) {
+          for (var col = 0; col < frames[row]; col++) {
+            ctx.fillStyle = "rgb(" + (30 + row * 20) + "," + (30 + col * 25) + ",128)";
+            ctx.fillRect(col * 192 + 60, row * 208 + ${208 - TALL_CONTENT_H}, 72, ${TALL_CONTENT_H});
+          }
+        }
+        sheet.toBlob(function (blob) {
+          var reader = new FileReader();
+          reader.onload = function () {
+            window.__tallSheet = reader.result;
+          };
+          reader.readAsArrayBuffer(blob);
+        }, "image/png");
+      })();
+      return true;`);
+    await waitFor(runner, "return !!window.__tallSheet;");
+    await runner.eval(`
+      var inv = window.__TAURI_INTERNALS__.invoke;
+      window.__TAURI_INTERNALS__.invoke = function (cmd, args) {
+        if (cmd === "read_pet_sheet" && args.id === "fixture-v1") {
+          return Promise.resolve(window.__tallSheet);
+        }
+        return inv(cmd, args);
+      };
+      return true;`);
+    await fire("pet-changed", { petId: "fixture-v1" });
+
+    const fit = fitForContent(TALL_CONTENT_H);
+    expect(fit).toBeLessThan(1);
+    // 图整体按 fit 缩小
+    await waitFor(
+      runner,
+      `return document.getElementById("pet").style.backgroundSize === "${1536 * fit}px ${1872 * fit}px";`,
+    );
+    // 缩小过的图用平滑插值
+    expect(await runner.eval<string>("return document.getElementById('pet').style.imageRendering")).toBe(
+      "auto",
+    );
+    // 缩小后的格子贴底居中：待机（第 0 行，6 帧循环）某一格的位置 = 贴底偏移 − 该格左上角
+    const idlePositions = Array.from({ length: 6 }, (_, col) => cellOffset(0, col, fit));
+    expect(idlePositions[0]).toBe(`${insetOf(fit).x}px ${insetOf(fit).y}px`);
+    await waitFor(
+      runner,
+      `return ${JSON.stringify(idlePositions)}.indexOf(document.getElementById("pet").style.backgroundPosition) !== -1;`,
+    );
+    // 干活（第 7 行）：同一套几何
+    await fire("session-status", { working: true });
+    const workingPositions = Array.from({ length: 6 }, (_, col) => cellOffset(7, col, fit));
+    await waitFor(
+      runner,
+      `return ${JSON.stringify(workingPositions)}.indexOf(document.getElementById("pet").style.backgroundPosition) !== -1;`,
+    );
+
+    // 命中（K7）：缩放后身体可点，身体之外的透明边带穿透。桩的窗口在 (0,0)、
+    // 缩放系数 2，所以光标的物理坐标 = 逻辑坐标 × 2。色块在窗口逻辑坐标
+    // x 116–172、y 168–312；层的其余部分是透明的。
+    await runner.eval(`
+      var inv = window.__TAURI_INTERNALS__.invoke;
+      window.__TAURI_INTERNALS__.invoke = function (cmd, args) {
+        if (cmd === "plugin:window|cursor_position") return Promise.resolve(window.__cursor);
+        return inv(cmd, args);
+      };
+      return true;`);
+    const parkCursor = async (x: number, y: number, ignored: boolean): Promise<void> => {
+      await runner.eval(
+        `window.__cursor = { x: ${x * 2}, y: ${y * 2} }; window.__regress.ignoreMouse.length = 0; return true;`,
+      );
+      await waitFor(
+        runner,
+        `var h = window.__regress.ignoreMouse; return h.length > 0 && h[h.length - 1] === ${ignored};`,
+      );
+    };
+    // 上一步光标在远处（穿透），所以每一步都会切换状态
+    await parkCursor(144, 260, false); // 身体中间
+    await parkCursor(70, 260, true); // 左边的透明边带
+    await parkCursor(144, 260, false);
+    await parkCursor(144, 150, true); // 上面的透明边带
+    await parkCursor(144, 260, false);
+    await parkCursor(200, 260, true); // 右边的透明边带
+  }, PAGE_TIMEOUT_MS);
+
+  it("a slow failed switch does not override a newer one", async () => {
+    await loadPetPage("fixture-v3");
+    // fixture-v1 的图先悬着，等测试发话才报错
+    await runner.eval(`
+      var inv = window.__TAURI_INTERNALS__.invoke;
+      window.__TAURI_INTERNALS__.invoke = function (cmd, args) {
+        if (cmd === "read_pet_sheet" && args.id === "fixture-v1") {
+          return new Promise(function (resolve, reject) {
+            window.__failSlow = function () { reject("no such file"); };
+          });
+        }
+        return inv(cmd, args);
+      };
+      return true;`);
+    await fire("pet-changed", { petId: "fixture-v1" });
+    await waitFor(runner, "return !!window.__failSlow;"); // 第一次挂载停在读图上
+    await fire("pet-changed", { petId: "fixture-v2" });
+    await waitFor(
+      runner,
+      `return document.getElementById("pet").style.backgroundSize === "1536px 2288px";`,
+    );
+    // 现在那次慢的失败才到。它已经被后一次挂载盖过去：不回落、不写回落的日志。
+    // 微任务先于定时器跑，所以 __settled 置位时失败的后续已经走完。
+    await runner.eval(`
+      window.__regress.debugLines.length = 0;
+      window.__failSlow();
+      setTimeout(function () { window.__settled = true; }, 0);
+      return true;`);
+    await waitFor(runner, "return !!window.__settled;");
+    expect(await runner.eval<string[]>("return window.__regress.debugLines")).toEqual([]);
+    expect(await backgroundSize()).toBe("1536px 2288px");
+  }, PAGE_TIMEOUT_MS);
+
+  it("a pet that is gone falls back to default (Review Focus 3)", async () => {
+    await loadPetPage("fixture-v2");
+    await fire("pet-changed", { petId: "ghost" });
+    await waitFor(
+      runner,
+      `return document.getElementById("pet").style.backgroundSize === "1536px 1872px";`,
+    );
+    await waitRow(0);
+  }, PAGE_TIMEOUT_MS);
+
+  it("a pet whose sheet cannot be read falls back to default and says why (Review Focus 3)", async () => {
     await loadPetPage("default");
     await waitRow(0);
-    await fire("session-status", { working: true });
-    await waitRow(1);
-    await fire("turn-complete", TURN_DONE);
-    await waitRow(2);
-    expect(await petRow()).toBe(2);
+    // 列表时还在、读图时已经没了：桩对 fixture-v2 的图片报错
+    await runner.eval(`
+      var inv = window.__TAURI_INTERNALS__.invoke;
+      window.__TAURI_INTERNALS__.invoke = function (cmd, args) {
+        if (cmd === "read_pet_sheet" && args.id === "fixture-v2") {
+          return Promise.reject("no such file");
+        }
+        return inv(cmd, args);
+      };
+      window.__regress.debugLines.length = 0;
+      return true;`);
+    await fire("pet-changed", { petId: "fixture-v2" });
+    await waitFor(
+      runner,
+      // 原因进了调试日志（append_debug 的行）
+      `return window.__regress.debugLines.some(function (l) {
+         return l.indexOf("cannot be shown") !== -1 && l.indexOf("using") !== -1;
+       });`,
+    );
+    // 屏幕上留着原来那只：default 的图、第 0 行
+    expect(await backgroundSize()).toBe("1536px 1872px");
+    await waitRow(0);
+    const lines = await runner.eval<string[]>("return window.__regress.debugLines");
+    expect(lines).toContain(
+      'pet "fixture-v2" cannot be shown (its sheet cannot be read: no such file); using "default"',
+    );
   }, PAGE_TIMEOUT_MS);
 });

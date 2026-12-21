@@ -1,5 +1,3 @@
-import { normalizeAnims } from "./pet-manifest";
-
 export interface AnimationDef {
   name: string;
   row: number;
@@ -9,7 +7,7 @@ export interface AnimationDef {
    * 清单里写 fps 的条目在载入时换成等长的 1000/fps。 */
   frameMs: number[];
   /** 子帧动画起始列（缺省 0）：从行中段取帧（blink=row0 f3、swish=row0 f1-2）。
-   * frameAt 返回绝对列号——调用点 offsetFor 与 alpha 蒙版（整图）直读即正确。 */
+   * frameAt 返回绝对列号——调用点 cellOffset 与 alpha 蒙版（整图）直读即正确。 */
   startCol?: number;
   /** 空闲时的微动候选（原生形象用；导入的 Codex 形象没有） */
   micro?: boolean;
@@ -140,45 +138,47 @@ function axisOffset(cellPx: number): string {
   return offset === 0 ? "0px" : `${offset}px`;
 }
 
-export function offsetFor(row: number, col: number, cellW = 192, cellH = 208): string {
-  return `${axisOffset(col * cellW)} ${axisOffset(row * cellH)}`;
-}
+// 形象在 192×208 的层里的显示比例（fit）。导入的 Codex 形象占满整格，比
+// 像素猫高三分之一；不缩的话换形象时忽大忽小，头顶位置也乱。fit ≤ 1：
+// 格子按 fit 缩小后贴底居中，下面四个函数是同一套几何的四个侧面。
 
-export interface Pet {
-  anims: AnimationDef[];
-  sheet: string;
-}
+/** 精灵格的高 */
+const FIT_CELL_W = 192;
+const FIT_CELL_H = 208;
+/** 默认形象（像素猫）idle 帧的内容高度 */
+const DEFAULT_CONTENT_H = 144;
+/** 内容高度不超过它的 1.1 倍就不缩 */
+const FIT_FREE_RATIO = 1.1;
 
-// pet.json 的 skins 映射条目（v1.2 多皮肤）。所有皮肤共用同一网格规格，
-// 只有 spritesheet 图不同。
-export interface SkinDef {
-  spritesheetPath: string;
-  displayName: string;
-}
-
-// 皮肤解析（纯函数，v1.2）：skins[petSkin] → skins.default → 根
-// spritesheetPath 三级回退。petSkin 不在 skins 集（手改 settings.json / 皮肤
-// 被删）或为空 → 回 default；连 skins 映射都没有（旧版单皮肤）→ 回根路径。
-export function resolveSheetPath(
-  skins: Record<string, SkinDef> | undefined,
-  rootPath: string | undefined,
-  petSkin: string | undefined,
-): string {
-  const fromSkin = petSkin ? skins?.[petSkin]?.spritesheetPath : undefined;
-  if (fromSkin) return fromSkin;
-  const fromDefault = skins?.default?.spritesheetPath;
-  if (fromDefault) return fromDefault;
-  return rootPath ?? "spritesheet.png";
-}
-
-export async function loadPet(baseUrl: string, petSkin?: string): Promise<Pet> {
-  const res = await fetch(`${baseUrl}/pet.json`);
-  if (!res.ok) {
-    throw new Error(`Failed to load pet.json from ${baseUrl}: ${res.status}`);
-  }
-  const json = await res.json();
+/** 缩小后的格子贴底居中时，格子左上角在层里的位置 */
+export function insetOf(fit: number): { x: number; y: number } {
   return {
-    anims: normalizeAnims(json.animations),
-    sheet: `${baseUrl}/${resolveSheetPath(json.skins, json.spritesheetPath, petSkin)}`,
+    x: (FIT_CELL_W * (1 - fit)) / 2,
+    y: FIT_CELL_H * (1 - fit),
   };
+}
+
+/** 层上的一个像素落在缩小后格子的哪个位置（未缩放的格内坐标）；落在格子外回 null */
+export function cellPointAt(
+  layerX: number,
+  layerY: number,
+  fit: number,
+): { x: number; y: number } | null {
+  const inset = insetOf(fit);
+  const x = (layerX - inset.x) / fit;
+  const y = (layerY - inset.y) / fit;
+  if (x < 0 || y < 0 || x >= FIT_CELL_W || y >= FIT_CELL_H) return null;
+  return { x, y };
+}
+
+/** idle 帧内容高 contentH 时的显示比例：不超过默认形象的 1.1 倍就是 1，否则等比缩到默认高度 */
+export function fitForContent(contentH: number): number {
+  if (contentH <= DEFAULT_CONTENT_H * FIT_FREE_RATIO) return 1;
+  return Math.min(1, Number((DEFAULT_CONTENT_H / contentH).toFixed(3)));
+}
+
+/** 把第 row 行第 col 列的格子画到层上时的 background-position */
+export function cellOffset(row: number, col: number, fit = 1): string {
+  const inset = insetOf(fit);
+  return `${axisOffset(col * FIT_CELL_W * fit - inset.x)} ${axisOffset(row * FIT_CELL_H * fit - inset.y)}`;
 }

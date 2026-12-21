@@ -7,11 +7,12 @@ import {
   decideHover,
   durationMs,
   frameAt,
-  offsetFor,
-  resolveSheetPath,
+  cellOffset,
+  cellPointAt,
+  fitForContent,
+  insetOf,
   shouldWriteFrame,
   type AnimationDef,
-  type SkinDef,
 } from "./sprite";
 
 // 合成 2 列小图：RGBA 逐像素。helper 生成全透明底图，按行点亮 alpha。
@@ -157,57 +158,43 @@ describe("decideCursorIgnore", () => {
   });
 });
 
-describe("offsetFor", () => {
-  it("computes background-position for (row 0, col 1)", () => {
-    expect(offsetFor(0, 1)).toBe("-192px 0px");
+describe("fit", () => {
+  it("insetOf", () => {
+    expect(insetOf(1)).toEqual({ x: 0, y: 0 });
+    expect(insetOf(0.5)).toEqual({ x: 48, y: 104 });
   });
-
-  it("computes background-position for (row 2, col 3)", () => {
-    expect(offsetFor(2, 3)).toBe("-576px -416px");
+  it("cellPointAt maps layer pixels back into the unscaled cell", () => {
+    expect(cellPointAt(0, 0, 1)).toEqual({ x: 0, y: 0 });
+    expect(cellPointAt(191.9, 207.9, 1)).toEqual({ x: 191.9, y: 207.9 });
+    expect(cellPointAt(192, 100, 1)).toBeNull();
+    expect(cellPointAt(0, -1, 1)).toBeNull();
+    expect(cellPointAt(48, 104, 0.5)).toEqual({ x: 0, y: 0 });
+    expect(cellPointAt(47.9, 104, 0.5)).toBeNull();
+    const p = cellPointAt(143.9, 207.9, 0.5)!;
+    expect(p.x).toBeCloseTo(191.8, 6);
+    expect(p.y).toBeCloseTo(207.8, 6);
   });
-});
-
-describe("resolveSheetPath", () => {
-  const skins: Record<string, SkinDef> = {
-    default: { spritesheetPath: "spritesheet.png", displayName: "像素猫" },
-    official: {
-      spritesheetPath: "skins/official/spritesheet.png",
-      displayName: "official",
-    },
-  };
-
-  it("picks the requested skin's spritesheetPath", () => {
-    expect(resolveSheetPath(skins, "spritesheet.png", "official")).toBe(
-      "skins/official/spritesheet.png",
-    );
+  it("fitForContent", () => {
+    expect(fitForContent(144)).toBe(1);
+    expect(fitForContent(158)).toBe(1);
+    expect(fitForContent(170)).toBe(0.847);
+    expect(fitForContent(198)).toBe(0.727);
+    expect(fitForContent(100)).toBe(1);
   });
-
-  it("falls back to the default skin for an unknown id", () => {
-    expect(resolveSheetPath(skins, "spritesheet.png", "ghost")).toBe(
-      "spritesheet.png",
-    );
-    // skins 集里连 default 都没有 → 只能退根路径。
-    expect(resolveSheetPath({ official: skins.official }, "root.png", "ghost")).toBe(
-      "root.png",
-    );
+  it("cellOffset", () => {
+    expect(cellOffset(0, 1)).toBe("-192px 0px");
+    expect(cellOffset(2, 3)).toBe("-576px -416px");
+    expect(cellOffset(0, 0, 0.5)).toBe("48px 104px");
+    expect(cellOffset(1, 0, 0.5)).toBe("48px 0px");
+    expect(cellOffset(0, 1, 0.5)).toBe("-48px 104px");
   });
-
-  it("falls back to the default skin for an empty id", () => {
-    expect(resolveSheetPath(skins, "spritesheet.png", "")).toBe(
-      "spritesheet.png",
-    );
-    expect(resolveSheetPath(skins, "spritesheet.png", undefined)).toBe(
-      "spritesheet.png",
-    );
-  });
-
-  it("falls back to the root path when there is no skins map at all", () => {
-    expect(resolveSheetPath(undefined, "root.png", "official")).toBe("root.png");
-    expect(resolveSheetPath({}, "root.png", undefined)).toBe("root.png");
-    // 连根路径都缺（损坏的 pet.json）→ 稳定的兜底文件名。
-    expect(resolveSheetPath(undefined, undefined, undefined)).toBe(
-      "spritesheet.png",
-    );
+  it("a bottom-anchored pet keeps at least 36px above its idle head (K9)", () => {
+    for (let h = 1; h <= 208; h++) {
+      for (let gap = 0; gap <= 14; gap++) {
+        const fit = fitForContent(h);
+        expect(208 - (gap + h) * fit).toBeGreaterThanOrEqual(36 - 1e-9);
+      }
+    }
   });
 });
 
